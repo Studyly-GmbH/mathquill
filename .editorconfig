@@ -1,0 +1,7 @@
+# Studyly fork: as a submodule of the webapp, editors and prettier would otherwise pick up
+# the webapp's .editorconfig (4-space indent) and reformat upstream code, causing merge conflicts.
+root = true
+
+[*]
+indent_style = space
+indent_size = 2

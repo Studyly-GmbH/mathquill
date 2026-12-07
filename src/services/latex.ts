@@ -4,6 +4,12 @@ class TempSingleCharNode extends MQNode {
   }
 }
 
+type ExportedLatexSelection = {
+  latex: string;
+  startIndex: number;
+  endIndex: number;
+};
+
 // Parser MathBlock
 var latexMathParser = (function () {
   function commandToBlock(cmd: MQNode | Fragment): MathBlock {
@@ -116,15 +122,115 @@ class Controller_latex extends Controller_keystroke {
 
     return this;
   }
-  exportLatexSelection() {
+
+  prepareCursorForRestoration() {
+    this.cursor.clearSelection().endSelection();
+    return this.notify('move').cursor;
+  }
+
+  restoreLatexSelection(newSelection: ExportedLatexSelection) {
+    const oldSelectionInfo = this.exportLatexSelection();
+    const oldSelection = oldSelectionInfo.selection;
+    const oldLatex = oldSelection.latex;
+    const newLatex = newSelection.latex;
+
+    // latexs must match for the startIndex and endIndex to match up
+    if (newLatex !== oldLatex) return;
+
+    // nothing has changed, so there's nothing to do.
+    if (
+      newSelection.startIndex === oldSelection.startIndex &&
+      newSelection.endIndex === oldSelection.endIndex
+    )
+      return;
+
+    if (newSelection.endIndex === 0) {
+      this.prepareCursorForRestoration().insAtDirEnd(L, this.root);
+    } else if (newSelection.startIndex === newLatex.length) {
+      this.prepareCursorForRestoration().insAtDirEnd(R, this.root);
+    } else {
+      // the data.startIndex and data.endIndex are values that are relative to the
+      // cleaned latex. The problem is that when we traverse this tree looking for
+      // the nodes in those positions we will be working on raw uncleaned latex. We need
+      // to map our cleaned indices back to uncleaned indices. Then we can take another
+      // pass through the tree looking for the nodes at the startIndex and endIndex
+      const mappedIndices = mapFromCleanedToUncleanedIndices(
+        oldLatex,
+        oldSelectionInfo.ctx.uncleanedLatex,
+        newSelection
+      );
+
+      const { restoreInfo } = this.exportLatexSelection(mappedIndices).ctx;
+
+      if (newSelection.startIndex === newSelection.endIndex) {
+        if (restoreInfo?.cursorL) {
+          this.prepareCursorForRestoration().insRightOf(
+            restoreInfo.cursorL as MQNode
+          );
+        } else if (restoreInfo?.cursorParent) {
+          this.prepareCursorForRestoration().insAtLeftEnd(
+            restoreInfo.cursorParent as MQNode
+          );
+        }
+      } else {
+        if (restoreInfo?.selectionL && restoreInfo.selectionR) {
+          // TODO - should we validate this selection by verifying you can get from selectionR
+          // to selectionL by traversing leftward? That would be a quick and easy sanity check
+          // to run ahead of time to prevent messing up selection if an invalid selection is
+          // passed in. If an invalid selection is passed in we shouldn't loop infinitely but
+          // we could end up in a weird state.
+
+          // copied this from the selectAll routine. It does appear selecting from the
+          // right to the left is critical to this working.
+          this.prepareCursorForRestoration().insRightOf(
+            restoreInfo.selectionR as MQNode
+          );
+
+          const root = this.cursor.controller.root;
+          this.withIncrementalSelection((selectDir) => {
+            do {
+              selectDir(L);
+
+              // if something goes wrong avoid an infinite loop. We should eventually
+              // reach the leftmost side.
+              if (!this.cursor[L] && this.cursor.parent === root) {
+                break;
+              }
+            } while (this.cursor[R] !== restoreInfo.selectionL);
+          });
+
+          // TODO - should we validate that we ended up with exactly the correct selectionL
+          // and selectionR? It might be a little late to restore the previous selection. The
+          // case I'm thinking of is maybe your startIndex and endIndex are constructed in a way
+          // that we end up expand the selection in both directions. Hopefully we'd be able to
+          // guard against that in a precheck though.
+        }
+      }
+    }
+  }
+
+  exportLatexSelection(restoreInfo?: {
+    uncleanStartIndex: number;
+    uncleanEndIndex: number;
+  }): {
+    selection: ExportedLatexSelection;
+    ctx: LatexContext;
+  } {
     var ctx: LatexContext = {
-      latex: '',
-      startIndex: -1,
-      endIndex: -1
+      uncleanedLatex: '',
+      uncleanedStartIndex: -1,
+      uncleanedEndIndex: -1
     };
 
+    if (restoreInfo) {
+      ctx.restoreInfo = {
+        uncleanedStartIndex: restoreInfo.uncleanStartIndex,
+        uncleanedEndIndex: restoreInfo.uncleanEndIndex
+      };
+    }
+
     var selection = this.cursor.selection;
-    if (selection) {
+    if (selection && this.cursor.anticursor) {
       ctx.startSelectionBefore = selection.getEnd(L);
       ctx.endSelectionAfter = selection.getEnd(R);
     } else {
@@ -146,30 +252,89 @@ class Controller_latex extends Controller_keystroke {
     this.root.latexRecursive(ctx);
 
     // need to clean the latex
-    var originalLatex = ctx.latex;
-    var cleanLatex = this.cleanLatex(originalLatex);
-    var startIndex = ctx.startIndex;
-    var endIndex = ctx.endIndex;
+    var uncleanedLatex = ctx.uncleanedLatex;
+    var cleanLatex = this.cleanLatex(uncleanedLatex);
+    const { startIndex, endIndex } = mapFromUncleanedToCleanedIndices(
+      uncleanedLatex,
+      cleanLatex,
+      ctx
+    );
 
-    // assumes that the cleaning process will only remove characters. We
-    // run through the originalLatex and cleanLatex to find differences.
-    // when we find differences we see how many characters are dropped until
-    // we sync back up. While detecting missing characters we decrement the
-    // startIndex and endIndex if appropriate.
-    var j = 0;
-    for (var i = 0; i < ctx.endIndex; i++) {
-      if (originalLatex[i] !== cleanLatex[j]) {
-        if (i < ctx.startIndex) {
-          startIndex -= 1;
+    return {
+      selection: {
+        latex: cleanLatex,
+        startIndex: startIndex,
+        endIndex: endIndex
+      },
+      ctx
+    };
+  }
+
+  domNodeToMqNode(dom: Element | null): NodeBase | undefined {
+    // we can click on an element that is deeply nested past the point
+    // that mathquill knows about. We need to traverse up to the first
+    // node that mathquill is aware of
+    while (dom) {
+      // try to find the MQ Node associated with the DOM Element
+      const node = NodeBase.getNodeOfElement(dom);
+      if (node) {
+        const root = findControllerRoot(node);
+        if (root && root !== this.root) {
+          // Special case: if we found a node that belongs to a different root than ours, that means we're in a separate,
+          // embedded MathQuill instance. In that case, skip to that root's parent and continue.
+          dom = root.controller.container;
+        } else {
+          return node;
         }
-        endIndex -= 1;
+      }
 
-        // do not increment j. We wan to keep looking at this same
-        // cleanLatex character until we find it in the originalLatex
+      // must be too deep, traverse up to the parent DOM Element
+      dom = dom.parentElement;
+    }
+    return undefined;
+  }
+
+  domNodeToSpan(dom: Element): ExportedLatexSelection | undefined {
+    var ctx: LatexContext = {
+      uncleanedLatex: '',
+      uncleanedStartIndex: -1,
+      uncleanedEndIndex: -1
+    };
+
+    const mqNode = this.domNodeToMqNode(dom);
+    if (!mqNode) return undefined;
+
+    if (mqNode instanceof MathBlock) {
+      // mqNode is a group; give the span of the children.
+      ctx.startSelectionBefore = mqNode;
+      ctx.endSelectionAfter = mqNode;
+    } else {
+      // mqNode is a child of a group; give the span containing it.
+      const nodeL = mqNode[L];
+      if (nodeL) {
+        ctx.startSelectionAfter = nodeL;
       } else {
-        j += 1; //move to next cleanLatex character
+        ctx.startSelectionBefore = mqNode.parent;
+      }
+
+      const nodeR = mqNode[R];
+      if (nodeR) {
+        ctx.endSelectionBefore = nodeR;
+      } else {
+        ctx.endSelectionAfter = mqNode.parent;
       }
     }
+
+    this.root.latexRecursive(ctx);
+
+    // need to clean the latex
+    var uncleanedLatex = ctx.uncleanedLatex;
+    var cleanLatex = this.cleanLatex(uncleanedLatex);
+    const { startIndex, endIndex } = mapFromUncleanedToCleanedIndices(
+      uncleanedLatex,
+      cleanLatex,
+      ctx
+    );
 
     return {
       latex: cleanLatex,
@@ -272,7 +437,7 @@ class Controller_latex extends Controller_keystroke {
     if (!oldMinusSign && newMinusSign) {
       var newMinusNode = new PlusMinus('-');
       var minusSpan = document.createElement('span');
-      minusSpan.textContent = '-';
+      minusSpan.textContent = '−';
       newMinusNode.setDOM(minusSpan);
 
       var oldCharNodes0L = oldCharNodes[0][L];
@@ -447,4 +612,80 @@ class Controller_latex extends Controller_keystroke {
       root.finalizeInsert(cursor.options, cursor);
     }
   }
+}
+
+function mapFromUncleanedToCleanedIndices(
+  uncleanedLatex: string,
+  cleanedLatex: string,
+  indices: { uncleanedStartIndex: number; uncleanedEndIndex: number }
+) {
+  var startIndex = indices.uncleanedStartIndex;
+  var endIndex = indices.uncleanedEndIndex;
+
+  // assumes that the cleaning process will only remove space characters. We
+  // run through the uncleanedLatex and cleanLatex to find differences.
+  // when we find differences we see how many characters are dropped until
+  // we sync back up. While detecting missing characters we decrement the
+  // startIndex and endIndex if appropriate.
+  for (
+    var uncleanIdx = 0, cleanIdx = 0;
+    uncleanIdx < indices.uncleanedEndIndex;
+    uncleanIdx++
+  ) {
+    if (uncleanedLatex[uncleanIdx] !== cleanedLatex[cleanIdx]) {
+      if (uncleanIdx < indices.uncleanedStartIndex) {
+        startIndex -= 1;
+      }
+      endIndex -= 1;
+
+      // do not increment j. We wan to keep looking at this same
+      // cleanLatex character until we find it in the uncleanedLatex
+    } else {
+      cleanIdx += 1; //move to next cleanLatex character
+    }
+  }
+
+  return {
+    startIndex,
+    endIndex
+  };
+}
+
+function mapFromCleanedToUncleanedIndices(
+  cleanedLatex: string,
+  uncleanedLatex: string,
+  indices: { startIndex: number; endIndex: number }
+) {
+  const cleanStartIdx = indices.startIndex;
+  const cleanEndIdx = indices.endIndex;
+  var uncleanStartIndex = cleanStartIdx;
+  var uncleanEndIndex = cleanEndIdx;
+
+  // assumes that the cleaning process will only remove space characters. We
+  // run through the uncleanedLatex moving one character every time. We compare
+  // against the cleanedLatex. If the cleanedLatex matches we consume a cleanedLatex
+  // character. Otherwise we continue pointing to the same cleanedLatex character until
+  // it matches the uncleanedLatex. When we find mismatches we know that we need to increase
+  // the startIndex and endIndex to correspond to the correct uncleaned positions.
+  for (
+    var uncleanIdx = 0, cleanIdx = 0;
+    uncleanIdx < uncleanedLatex.length;
+    uncleanIdx++
+  ) {
+    if (uncleanedLatex[uncleanIdx] !== cleanedLatex[cleanIdx]) {
+      if (cleanIdx <= cleanStartIdx) {
+        uncleanStartIndex += 1;
+      }
+      if (cleanIdx <= cleanEndIdx) {
+        uncleanEndIndex += 1;
+      }
+    } else {
+      cleanIdx += 1;
+    }
+  }
+
+  return {
+    uncleanStartIndex,
+    uncleanEndIndex
+  };
 }

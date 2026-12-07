@@ -292,16 +292,17 @@ var saneKeyboardEvents = (function () {
       // Furthermore, an input event with the value "u" is still processed in Linux and Chrome OS due to the down/up mismatch.
       // The end result is that a spurious "u" is sent followed by the intended character.
       // Due to how this feature works, it's vital to completely ignore Ctrl-Shift-U no matter how the input event appears to Mathquill as clearing the textarea by mistake breaks the expected input flow.
-      // JFYI @Martin This was reverted to not ignore Unidentified Keydown events again as this would break Android devices.
+      // Studyly fork: only ignore "Unidentified" together with Ctrl-Shift, since
+      // Android keyboards send a bare "Unidentified" keydown for normal typing.
       if (
         keydown &&
-            !keydown.altKey &&
-            keydown.ctrlKey &&
-            !keydown.metaKey &&
-            keydown.shiftKey &&
-            (keydown.key === 'U' ||
-                keydown.key === 'Unidentified' ||
-                keydown.key === 'Process')
+        !keydown.altKey &&
+        keydown.ctrlKey &&
+        !keydown.metaKey &&
+        keydown.shiftKey &&
+        (keydown.key === 'U' ||
+          keydown.key === 'Unidentified' ||
+          keydown.key === 'Process')
       )
         return;
       if (text.length === 1) {
@@ -350,6 +351,12 @@ var saneKeyboardEvents = (function () {
         textarea.focus();
       }
 
+      const clipboardEvent = e instanceof ClipboardEvent ? e : undefined;
+      if (clipboardEvent && controller.options?.overridePaste) {
+        const earlyReturn = controller.options.overridePaste(clipboardEvent);
+        if (earlyReturn) return;
+      }
+
       everyTick.listen(function pastedText() {
         if (!(textarea instanceof HTMLTextAreaElement)) return;
         var text = textarea.value;
@@ -360,6 +367,21 @@ var saneKeyboardEvents = (function () {
 
     function onInput(e: Event) {
       everyTick.trigger(e);
+    }
+
+    function updateClipboardData(e: ClipboardEvent | undefined) {
+      if (e?.clipboardData) {
+        const selection = controller.exportLatexSelection().selection;
+        if (selection.startIndex !== selection.endIndex) {
+          const text = selection.latex.slice(
+            selection.startIndex,
+            selection.endIndex
+          );
+          e.clipboardData.setData('text/plain', text);
+          e.clipboardData.setData('application/x-latex', text);
+          e.preventDefault();
+        }
+      }
     }
 
     if (controller.KIND_OF_MQ === 'StaticMath') {
@@ -398,15 +420,26 @@ var saneKeyboardEvents = (function () {
         keypress: onKeypress,
         keyup: onKeyup,
         focusout: onBlur,
-        cut: function () {
+        cut: function (evt: Event) {
+          const clipboardEvent =
+            evt instanceof ClipboardEvent ? evt : undefined;
+          if (clipboardEvent && controller.options?.overrideCut) {
+            const earlyReturn = controller.options.overrideCut(clipboardEvent);
+            if (earlyReturn) return;
+          }
+          updateClipboardData(clipboardEvent);
           everyTick.listenOnce(function () {
             controller.cut();
           });
         },
-        copy: function () {
-          everyTick.listenOnce(function () {
-            controller.copy();
-          });
+        copy: function (evt: Event) {
+          const clipboardEvent =
+            evt instanceof ClipboardEvent ? evt : undefined;
+          if (clipboardEvent && controller.options?.overrideCopy) {
+            const earlyReturn = controller.options.overrideCopy(clipboardEvent);
+            if (earlyReturn) return;
+          }
+          updateClipboardData(clipboardEvent);
         },
         paste: onPaste,
         input: onInput

@@ -1,15 +1,25 @@
 suite('typing with auto-replaces', function () {
   const $ = window.test_only_jquery;
   var mq, mostRecentlyReportedLatex;
+
+  var normalConfig = {
+    handlers: {
+      edit: function () {
+        mostRecentlyReportedLatex = mq.latex();
+      }
+    }
+  };
+
+  const mathspeakConfig = {
+    ...normalConfig,
+    autoOperatorNames:
+      'sin|sine cos|cosine tan|tangent sinh|hyperbolic-sine log',
+    disableAutoSubstitutionInSubscripts: { except: 'log' }
+  };
+
   setup(function () {
     mostRecentlyReportedLatex = NaN; // != to everything
-    mq = MQ.MathField($('<span></span>').appendTo('#mock')[0], {
-      handlers: {
-        edit: function () {
-          mostRecentlyReportedLatex = mq.latex();
-        }
-      }
-    });
+    mq = MQ.MathField($('<span></span>').appendTo('#mock')[0], normalConfig);
   });
 
   function prayWellFormedPoint(pt) {
@@ -99,6 +109,15 @@ suite('typing with auto-replaces', function () {
     });
   });
 
+  suite('EquivalentQuote', function () {
+    test('different quote symbols', function () {
+      //these 4 are all different characters (!!)
+      mq.typedText("\u2018\u2019\u02BC'");
+      //these 4 are all the same character
+      assertLatex("''''");
+    });
+  });
+
   suite('LatexCommandInput', function () {
     test('basic', function () {
       mq.typedText('\\sqrt-x');
@@ -147,14 +166,42 @@ suite('typing with auto-replaces', function () {
   });
 
   suite('MathspeakShorthand', function () {
+    test('operatornames', function () {
+      mq.config(mathspeakConfig);
+
+      mq.latex('\\cos+2');
+      assertMathspeak('cosine plus 2');
+      mq.latex('\\cos');
+      assertMathspeak('cosine');
+      mq.latex('2+\\cos');
+      assertMathspeak('2 plus cosine');
+
+      // TODO - These require us passing the autoOps deeper into the tree. This conversion from "cos" to "cosine"
+      // actually only works within the RootBlock because it's the only one with access to the controller. That's
+      // where it can find the current set of autoOps. Otherwise the mathspeak code will just use an empty default
+      // list.
+      /*
+      mq.latex('\\left(\\cos\\right)');
+      assertMathspeak('left parenthesis cosine right parenthesis');
+
+      mq.latex('\\sqrt{\\cos}');
+      assertMathspeak('StartRoot, cosine, EndRoot');
+
+      mq.latex('log_{\\cos}');
+      assertMathspeak('log Subscript, cosine, Baseline');
+      */
+
+      mq.config(normalConfig);
+    });
+
     test('fractions', function () {
-      // Testing singular numeric fractions from 1/2 to 1/10
+      // Testing singular numeric fractions from 1/2 to 1/112, and 1/100
       mq.latex('\\frac{1}{2}');
       assertMathspeak('1 half');
       mq.latex('\\frac{1}{3}');
       assertMathspeak('1 third');
       mq.latex('\\frac{1}{4}');
-      assertMathspeak('1 quarter');
+      assertMathspeak('1 fourth');
       mq.latex('\\frac{1}{5}');
       assertMathspeak('1 fifth');
       mq.latex('\\frac{1}{6}');
@@ -166,15 +213,21 @@ suite('typing with auto-replaces', function () {
       mq.latex('\\frac{1}{9}');
       assertMathspeak('1 ninth');
       mq.latex('\\frac{1}{10}');
-      assertMathspeak('StartFraction, 1 Over 10, EndFraction');
+      assertMathspeak('1 tenth');
+      mq.latex('\\frac{1}{11}');
+      assertMathspeak('1 eleventh');
+      mq.latex('\\frac{1}{12}');
+      assertMathspeak('1 twelfth');
+      mq.latex('\\frac{1}{100}');
+      assertMathspeak('1 hundredth');
 
-      // Testing plural numeric fractions from 31/2 to 31/10
+      // Testing plural numeric fractions from 31/2 to 31/12, and 31/100
       mq.latex('\\frac{31}{2}');
       assertMathspeak('31 halves');
       mq.latex('\\frac{31}{3}');
       assertMathspeak('31 thirds');
       mq.latex('\\frac{31}{4}');
-      assertMathspeak('31 quarters');
+      assertMathspeak('31 fourths');
       mq.latex('\\frac{31}{5}');
       assertMathspeak('31 fifths');
       mq.latex('\\frac{31}{6}');
@@ -186,7 +239,13 @@ suite('typing with auto-replaces', function () {
       mq.latex('\\frac{31}{9}');
       assertMathspeak('31 ninths');
       mq.latex('\\frac{31}{10}');
-      assertMathspeak('StartFraction, 31 Over 10, EndFraction');
+      assertMathspeak('31 tenths');
+      mq.latex('\\frac{31}{11}');
+      assertMathspeak('31 elevenths');
+      mq.latex('\\frac{31}{12}');
+      assertMathspeak('31 twelfths');
+      mq.latex('\\frac{31}{100}');
+      assertMathspeak('31 hundredths');
 
       // Fractions with negative numerators should be shortened
       mq.latex('\\frac{-1}{2}');
@@ -194,7 +253,7 @@ suite('typing with auto-replaces', function () {
       mq.latex('\\frac{-3}{2}');
       assertMathspeak('negative 3 halves');
       mq.latex('-\\frac{3}{4}');
-      assertMathspeak('negative 3 quarters');
+      assertMathspeak('negative 3 fourths');
 
       // Fractions with negative denominators should not be shortened
       mq.latex('\\frac{1}{-2}');
@@ -1526,6 +1585,34 @@ suite('typing with auto-replaces', function () {
       );
     });
 
+    test('typing √ directly', function () {
+      mq.typedText('√');
+      assertLatex('\\sqrt{ }');
+      mq.typedText('x');
+      assertLatex('\\sqrt{x}');
+    });
+
+    test('typing ∑ directly', function () {
+      mq.typedText('∑');
+      assertLatex('\\sum_{ }^{ }');
+      mq.typedText('n');
+      assertLatex('\\sum_{n}^{ }');
+    });
+
+    test('typing ∏ directly', function () {
+      mq.typedText('∏');
+      assertLatex('\\prod_{ }^{ }');
+      mq.typedText('n');
+      assertLatex('\\prod_{n}^{ }');
+    });
+
+    test('typing ∫ directly', function () {
+      mq.typedText('∫');
+      assertLatex('\\int_{ }^{ }');
+      mq.typedText('n');
+      assertLatex('\\int_{n}^{ }');
+    });
+
     test('typing and backspacing \\to', function () {
       mq.typedText('-');
       assertLatex('-');
@@ -1651,6 +1738,37 @@ suite('typing with auto-replaces', function () {
           'greater than'
         );
       });
+    });
+  });
+
+  suite('SupSub switching between sup and sub', function () {
+    test('deleting sup from sup+sub gives sub', function () {
+      mq.typedText('x^2');
+      mq.keystroke('Down');
+      mq.typedText('_1');
+      assert.equal(mq.latex(), 'x_{1}^{2}');
+      mq.keystroke('Up');
+      mq.keystroke('Backspace');
+      assert.equal(mq.latex(), 'x_{1}^{ }');
+      mq.keystroke('Backspace');
+      assert.equal(mq.latex(), 'x_{1}');
+      mq.typedText(')');
+      assert.equal(mq.latex(), '\\left(x_{1}\\right)');
+    });
+
+    test('deleting sub from sup+sub gives sup', function () {
+      mq.typedText('x_1');
+      mq.keystroke('Up');
+      mq.typedText('^2');
+      assert.equal(mq.latex(), 'x_{1}^{2}');
+      mq.keystroke('Down');
+      mq.keystroke('Backspace');
+      assert.equal(mq.latex(), 'x_{ }^{2}');
+      mq.keystroke('Backspace');
+      assert.equal(mq.latex(), 'x^{2}');
+      mq.keystroke('End');
+      mq.typedText(')');
+      assert.equal(mq.latex(), '\\left(x^{2}\\right)');
     });
   });
 

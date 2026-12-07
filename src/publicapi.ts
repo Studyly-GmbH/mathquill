@@ -89,7 +89,12 @@ class Options {
   constructor(public version: 1 | 2 | 3) {}
 
   ignoreNextMousedown: (_el: MouseEvent) => boolean;
-  substituteTextarea: (tabbable?: boolean) => HTMLElement;
+  askIfShouldIgnoreMousemove: (
+    evt: MouseEvent,
+    rootDOM: HTMLElement
+  ) => boolean;
+
+  substituteTextarea: () => HTMLElement;
   /** Only used in interface versions 1 and 2. */
   substituteKeyboardEvents: SubstituteKeyboardEvents;
 
@@ -107,12 +112,15 @@ class Options {
   leftRightIntoCmdGoes?: 'up' | 'down';
   enableDigitGrouping?: boolean;
   tripleDotsAreEllipsis?: boolean;
-  tabbable?: boolean;
+  tabindex?: number;
   mouseEvents?: boolean;
   maxDepth?: number;
   disableCopyPaste?: boolean;
   statelessClipboard?: boolean;
   logAriaAlerts?: boolean;
+  overridePaste?: (event?: ClipboardEvent) => boolean;
+  overrideCopy?: (event?: ClipboardEvent) => boolean;
+  overrideCut?: (event?: ClipboardEvent) => boolean;
   onPaste?: () => void;
   onCut?: () => void;
   overrideTypedText?: (text: string) => void;
@@ -285,8 +293,15 @@ function getInterface(v: number): MathQuill.v3.API | MathQuill.v1.API {
 
       var contents = domFrag(el).addClass(classNames).children().detach();
 
+      const spacingBugAppend = hasSpacingBug() ? ' mq-has-spacing-bug' : '';
+
       root.setDOM(
-        domFrag(h('span', { class: 'mq-root-block', 'aria-hidden': true }))
+        domFrag(
+          h('span', {
+            class: 'mq-root-block' + spacingBugAppend,
+            'aria-hidden': true
+          })
+        )
           .appendTo(el)
           .oneElement()
       );
@@ -312,6 +327,9 @@ function getInterface(v: number): MathQuill.v3.API | MathQuill.v1.API {
     }
     config(opts: ConfigOptions) {
       config(this.__options, opts);
+      if (opts.tabindex !== undefined) {
+        this.__controller.setTabindex(opts.tabindex);
+      }
       return this;
     }
     el() {
@@ -335,9 +353,21 @@ function getInterface(v: number): MathQuill.v3.API | MathQuill.v1.API {
       return this.__controller.exportLatex();
     }
 
-    selection() {
-      return this.__controller.exportLatexSelection();
+    selection(selection: ExportedLatexSelection): this;
+    selection(): ExportedLatexSelection;
+    selection(selection?: ExportedLatexSelection) {
+      if (selection) {
+        this.__controller.restoreLatexSelection(selection);
+        return this;
+      }
+
+      return this.__controller.exportLatexSelection().selection;
     }
+
+    domNodeToSpan(dom: Element): ExportedLatexSelection | undefined {
+      return this.__controller.domNodeToSpan(dom);
+    }
+
     html() {
       return this.__controller.root
         .domFrag()
@@ -359,6 +389,10 @@ function getInterface(v: number): MathQuill.v3.API | MathQuill.v1.API {
       if (this.__controller.editable) this.__controller.scrollHoriz();
       return this;
     }
+    select() {
+      this.__controller.selectAll();
+      return this;
+    }
     blur() {
       this.__controller.getTextarea().blur();
       return this;
@@ -374,10 +408,6 @@ function getInterface(v: number): MathQuill.v3.API | MathQuill.v1.API {
       this.__controller.editable = true;
       this.__controller.addMouseEventListener();
       this.__controller.editablesTextareaEvents();
-      return this;
-    }
-    select() {
-      this.__controller.selectAll();
       return this;
     }
     clearSelection() {
@@ -479,6 +509,9 @@ function getInterface(v: number): MathQuill.v3.API | MathQuill.v1.API {
     ignoreNextMousedown(fn: CursorOptions['ignoreNextMousedown']) {
       this.__controller.cursor.options.ignoreNextMousedown = fn;
       return this;
+    }
+    isUserSelecting() {
+      return this.__controller.isMouseSelecting;
     }
   }
 

@@ -6,6 +6,11 @@ const ignoreNextMouseDownNoop = (_el: MouseEvent) => {
 };
 Options.prototype.ignoreNextMousedown = ignoreNextMouseDownNoop;
 
+const askIfShouldIgnoreMousemoveNoop = (_evt: MouseEvent, _el: HTMLElement) => {
+  return false;
+};
+Options.prototype.askIfShouldIgnoreMousemove = askIfShouldIgnoreMousemoveNoop;
+
 // Whenever edits to the tree occur, in-progress selection events
 // must be invalidated and selection changes must not be applied to
 // the edited tree. cancelSelectionOnEdit takes care of this.
@@ -62,11 +67,25 @@ class Controller_mouse extends Controller_latex {
     }
 
     var lastMousemoveTarget: HTMLElement | null = null;
-    function mousemove(e: Event) {
+    function mousemove(e: MouseEvent) {
+      if (
+        rootElement &&
+        cursor.options.askIfShouldIgnoreMousemove(e, rootElement)
+      )
+        return;
       lastMousemoveTarget = e.target as HTMLElement | null;
     }
     function onDocumentMouseMove(e: MouseEvent) {
-      if (!cursor.anticursor) cursor.startSelection();
+      if (
+        rootElement &&
+        cursor.options.askIfShouldIgnoreMousemove(e, rootElement)
+      )
+        return;
+
+      if (!cursor.anticursor) {
+        ctrlr.restoreLatexSelection(originalSelection);
+        cursor.startSelection();
+      }
       ctrlr.seek(lastMousemoveTarget, e.clientX, e.clientY).cursor.select();
       if (cursor.selection)
         cursor.controller.aria
@@ -84,6 +103,7 @@ class Controller_mouse extends Controller_latex {
       ownerDocument?.removeEventListener('mousemove', onDocumentMouseMove);
       ownerDocument?.removeEventListener('mouseup', onDocumentMouseUp);
       cancelSelectionOnEdit = undefined;
+      ctrlr.isMouseSelecting = false;
     }
 
     function updateCursor() {
@@ -115,7 +135,8 @@ class Controller_mouse extends Controller_latex {
     };
 
     if (ctrlr.blurred) {
-      textarea.focus();
+      //for static mathquills, we focus on mousemove
+      if (this.editable) textarea.focus();
       // focus call may bubble to clients, who may then write to
       // mathquill, triggering cancelSelectionOnEdit. If that happens, we
       // don't want to stop the cursor blink or bind listeners,
@@ -124,9 +145,12 @@ class Controller_mouse extends Controller_latex {
     }
 
     cursor.blink = noop;
+    ctrlr.isMouseSelecting = true;
     ctrlr
       .seek(e.target as HTMLElement | null, e.clientX, e.clientY)
       .cursor.startSelection();
+
+    const originalSelection = ctrlr.exportLatexSelection().selection;
 
     rootElement?.addEventListener('mousemove', mousemove);
     ownerDocument?.addEventListener('mousemove', onDocumentMouseMove);
@@ -145,20 +169,8 @@ class Controller_mouse extends Controller_latex {
   }
 
   seek(targetElm: Element | null, clientX: number, _clientY: number) {
-    var cursor = this.notify('select').cursor;
-    var node;
-
-    // we can click on an element that is deeply nested past the point
-    // that mathquill knows about. We need to traverse up to the first
-    // node that mathquill is aware of
-    while (targetElm) {
-      // try to find the MQ Node associated with the DOM Element
-      node = NodeBase.getNodeOfElement(targetElm);
-      if (node) break;
-
-      // must be too deep, traverse up to the parent DOM Element
-      targetElm = targetElm.parentElement;
-    }
+    const cursor = this.notify('select').cursor;
+    let node = this.domNodeToMqNode(targetElm);
 
     // Could not find any nodes, just use the root
     if (!node) {
@@ -175,4 +187,14 @@ class Controller_mouse extends Controller_latex {
     // always hits no-selection case in scrollHoriz and scrolls slower
     return this;
   }
+}
+
+function findControllerRoot(node: NodeBase) {
+  while (node) {
+    if (ControllerBase.isControllerRoot(node)) {
+      return node;
+    }
+    node = node.parent;
+  }
+  return undefined;
 }

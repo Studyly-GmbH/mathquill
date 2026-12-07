@@ -19,6 +19,12 @@ declare namespace MathQuill {
       handlers?: HandlerOptions;
     };
 
+    type ExportedLatexSelection = {
+      latex: string;
+      startIndex: number;
+      endIndex: number;
+    };
+
     interface BaseMathQuill {
       id: number;
       data: { [key: string]: any };
@@ -29,12 +35,9 @@ declare namespace MathQuill {
       html: () => string;
       mathspeak: () => string;
       text(): string;
-      selection(): {
-        latex: string;
-        startIndex: number;
-        endIndex: number;
-      };
-
+      selection(selection: ExportedLatexSelection): this;
+      selection(): ExportedLatexSelection;
+      domNodeToSpan(dom: Element): ExportedLatexSelection | undefined;
       //chainable methods
       config(opts: Config): this;
       latex(latex: string): this;
@@ -42,10 +45,10 @@ declare namespace MathQuill {
       setAriaLabel(str: string): this;
       blur(): this;
       focus(): this;
+      select(): this;
     }
 
     interface EditableMathQuill extends BaseMathQuill {
-      select: () => EditableMathQuill;
       moveToRightEnd: () => EditableMathQuill;
       moveToLeftEnd: () => EditableMathQuill;
       cmd: (latex: string) => EditableMathQuill;
@@ -57,6 +60,7 @@ declare namespace MathQuill {
       setAriaPostLabel: (str: string, timeout?: number) => EditableMathQuill;
       ignoreNextMousedown: (func: () => boolean) => EditableMathQuill;
       clickAt: (x: number, y: number, el: HTMLElement) => EditableMathQuill;
+      isUserSelecting: () => boolean;
     }
 
     interface API {
@@ -108,7 +112,7 @@ declare namespace MathQuill {
       typingSlashWritesDivisionSymbol?: boolean;
       typingPercentWritesPercentOf?: boolean;
       resetCursorOnBlur?: boolean | undefined;
-      tabbable?: boolean;
+      tabindex?: number;
       leftRightIntoCmdGoes?: 'up' | 'down';
       enableDigitGrouping?: boolean;
       tripleDotsAreEllipsis?: boolean;
@@ -118,6 +122,9 @@ declare namespace MathQuill {
       statelessClipboard?: boolean;
       onPaste?: () => void;
       onCut?: () => void;
+      overridePaste?: (event?: ClipboardEvent) => boolean;
+      overrideCopy?: (event?: ClipboardEvent) => boolean;
+      overrideCut?: (event?: ClipboardEvent) => boolean;
       overrideTypedText?: (text: string) => void;
       overrideKeystroke?: (key: string, event: KeyboardEvent) => void;
       autoOperatorNames?: string;
@@ -130,6 +137,10 @@ declare namespace MathQuill {
       disableAutoSubstitutionInSubscripts?: boolean | { except: string };
       interpretTildeAsSim?: boolean;
       handlers?: HandlerOptions<BaseMathQuill<$>>;
+      askIfShouldIgnoreMousemove?: (
+        evt: MouseEvent,
+        rootElt: HTMLElement
+      ) => boolean;
     }
 
     interface Handler<MQClass> {

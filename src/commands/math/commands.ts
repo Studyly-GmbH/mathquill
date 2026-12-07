@@ -259,9 +259,9 @@ LatexCmds.textcolor = class extends MathCommand {
   latexRecursive(ctx: LatexContext) {
     this.checkCursorContextOpen(ctx);
     var blocks0 = this.blocks![0];
-    ctx.latex += '\\textcolor{' + this.color + '}{';
+    ctx.uncleanedLatex += '\\textcolor{' + this.color + '}{';
     blocks0.latexRecursive(ctx);
-    ctx.latex += '}';
+    ctx.uncleanedLatex += '}';
     this.checkCursorContextClose(ctx);
   }
   parser() {
@@ -314,9 +314,9 @@ var Class = (LatexCmds['class'] = class extends MathCommand {
     this.checkCursorContextOpen(ctx);
 
     var blocks0 = this.blocks![0];
-    ctx.latex += '\\class{' + this.cls + '}{';
+    ctx.uncleanedLatex += '\\class{' + this.cls + '}{';
     blocks0.latexRecursive(ctx);
-    ctx.latex += '}';
+    ctx.uncleanedLatex += '}';
 
     this.checkCursorContextClose(ctx);
   }
@@ -345,13 +345,64 @@ function getCtrlSeqsFromBlock(block: NodeRef): string {
 
 Options.prototype.charsThatBreakOutOfSupSub = '';
 
+/**
+ * A SupSub node is a superscript, subscript, or both. It is possible to edit a SupSub node
+ * from being a superscript to a subscript without deleting the node by adding a subscript
+ * then deleting the superscript.
+ */
 class SupSub extends MathCommand {
-  ctrlSeq = '_{...}^{...}';
   sub?: MathBlock;
   sup?: MathBlock;
+  /**
+   * `supsub` is the current or planned shape of the SupSub node.
+   *
+   * It is set before intializing to know where to put the first block seen in parsing,
+   * either in the superscript or subscript. This is necessary e.g. because the SupSub
+   * in both `x_2` and `x^2` have a single MathBlock child, but the child goes to the
+   * subscript in one and the exponent in the other.
+   *
+   * After initialization, either the `sub` or `sup` properties of the `SubSub` are set
+   * at all times. If only one is set, the `supsub` property says which one is set.
+   * If both are set, the `supsub` property could be either 'sup' or 'sub' (it happens
+   * to be whichever state the SupSub was in before the second child block was added).
+   */
   supsub: 'sup' | 'sub';
 
   protected ends: Ends<MathBlock>;
+
+  constructor(supsub: 'sup' | 'sub') {
+    const ctrlSeq = '_{...}^{...}';
+
+    let domView;
+
+    // Note this.domView doesn't change if the SupSub is edited to something that has both
+    // superscript and subscript. This is correct, since domView is only used for the initial
+    // creation of the HTML node, not for any updates.
+    if (supsub === 'sub') {
+      domView = new DOMView(1, (blocks) =>
+        h('span', { class: 'mq-supsub mq-non-leaf' }, [
+          h.block('span', { class: 'mq-sub' }, blocks[0]),
+          h('span', { style: 'display:inline-block;width:0' }, [
+            h.text(U_ZERO_WIDTH_SPACE)
+          ])
+        ])
+      );
+    } else {
+      domView = new DOMView(1, (blocks) =>
+        h('span', { class: 'mq-supsub mq-non-leaf mq-sup-only' }, [
+          h.block('span', { class: 'mq-sup' }, blocks[0])
+        ])
+      );
+    }
+
+    super(ctrlSeq, domView);
+
+    // Note the ariaLabel doesn't change if the SupSub is edited between subscript and superscript.
+    // That may be a bug, though I don't know where the ariaLabel is actually used; the mathspeak
+    // method doesn't reference it.
+    this.ariaLabel = supsub === 'sub' ? 'subscript' : 'superscript';
+    this.supsub = supsub;
+  }
 
   setEnds(ends: Ends<MathBlock>) {
     pray(
@@ -434,6 +485,13 @@ class SupSub extends MathCommand {
     }
   }
   finalizeTree() {
+    if (this.supsub === 'sub') {
+      this.downInto = this.sub = this.getEnd(L);
+      this.sub.upOutOf = insLeftOfMeUnlessAtEnd;
+    } else if (this.supsub === 'sup') {
+      this.upInto = this.sup = this.getEnd(R);
+      this.sup.downOutOf = insLeftOfMeUnlessAtEnd;
+    }
     var endsL = this.getEnd(L);
     endsL.write = function (cursor: Cursor, ch: string) {
       if (
@@ -488,32 +546,66 @@ class SupSub extends MathCommand {
     this.checkCursorContextOpen(ctx);
 
     if (this.sub) {
-      ctx.latex += '_{';
-      const beforeLength = ctx.latex.length;
+      ctx.uncleanedLatex += '_{';
+      const beforeLength = ctx.uncleanedLatex.length;
       this.sub.latexRecursive(ctx);
-      const afterLength = ctx.latex.length;
+      const afterLength = ctx.uncleanedLatex.length;
       if (beforeLength === afterLength) {
         // nothing was written. so we write a space
-        ctx.latex += ' ';
+        ctx.uncleanedLatex += ' ';
       }
 
-      ctx.latex += '}';
+      ctx.uncleanedLatex += '}';
     }
 
     if (this.sup) {
-      ctx.latex += '^{';
-      const beforeLength = ctx.latex.length;
+      ctx.uncleanedLatex += '^{';
+      const beforeLength = ctx.uncleanedLatex.length;
       this.sup.latexRecursive(ctx);
-      const afterLength = ctx.latex.length;
+      const afterLength = ctx.uncleanedLatex.length;
       if (beforeLength === afterLength) {
         // nothing was written. so we write a space
-        ctx.latex += ' ';
+        ctx.uncleanedLatex += ' ';
       }
 
-      ctx.latex += '}';
+      ctx.uncleanedLatex += '}';
     }
 
     this.checkCursorContextClose(ctx);
+  }
+  mathspeak(opts?: MathspeakOptions) {
+    // Simplify basic exponent speech for common whole numbers.
+    if (this.sup !== undefined) {
+      // Calculate this item's inner text to determine whether to shorten the returned speech.
+      // Do not calculate its inner mathspeak now until we know that the speech is to be truncated.
+      // Since the mathspeak computation is recursive, we want to call it only once in this function to avoid performance bottlenecks.
+      var innerText = getCtrlSeqsFromBlock(this.sup);
+      // If the superscript is a whole number, shorten the speech that is returned.
+      if ((!opts || !opts.ignoreShorthand) && intRgx.test(innerText)) {
+        let prefix = '';
+        if (this.sub) {
+          prefix =
+            subMathspeakTemplate[0] +
+            ' ' +
+            this.sub.mathspeak() +
+            ' ' +
+            subMathspeakTemplate[1] +
+            ' ';
+        }
+        return prefix + wholeNumberPower(this.sup, innerText);
+      }
+    }
+    this.mathspeakTemplate = this.getMathspeakTemplate();
+    return super.mathspeak();
+  }
+  private getMathspeakTemplate() {
+    if (this.sub && this.sup) {
+      return supSubMathspeakTemplate;
+    } else if (this.sup) {
+      return supMathspeakTemplate;
+    } else {
+      return subMathspeakTemplate;
+    }
   }
   text() {
     function text(prefix: string, block: NodeRef | undefined) {
@@ -524,6 +616,10 @@ class SupSub extends MathCommand {
     }
     return text('_', this.sub) + text('^', this.sup);
   }
+  // This function is called, for example, when parsing `x_1^2`.
+  // In that case, first a `SupSub("sup")` is created (i.e. a superscript) representing `x^2`,
+  // (with the superscript `2` being added in `finalizeTree`), then the subscript `1` is added
+  // with `addBlock`.
   addBlock(block: MathBlock) {
     if (this.supsub === 'sub') {
       this.sup = this.upInto = (this.sub as MQNode).upOutOf = block;
@@ -555,48 +651,41 @@ class SupSub extends MathCommand {
       );
     }
 
-    // like 'sub sup'.split(' ').forEach(function(supsub) { ... });
-    for (var i = 0; i < 2; i += 1)
-      (function (
-        cmd: SupSub,
-        supsub: 'sup' | 'sub',
-        oppositeSupsub: 'sup' | 'sub',
-        updown: 'up' | 'down'
-      ) {
-        const cmdSubSub = cmd[supsub]!;
-        cmdSubSub.deleteOutOf = function (dir: Direction, cursor: Cursor) {
-          cursor.insDirOf(this[dir] ? (-dir as Direction) : dir, this.parent);
-          if (!this.isEmpty()) {
-            var end = this.getEnd(dir);
-            this.children()
-              .disown()
-              .withDirAdopt(
-                dir,
-                cursor.parent,
-                cursor[dir],
-                cursor[-dir as Direction]
-              )
-              .domFrag()
-              .insDirOf(-dir as Direction, cursor.domFrag());
-            cursor[-dir as Direction] = end;
-          }
-          cmd.supsub = oppositeSupsub;
-          delete cmd[supsub];
-          delete cmd[`${updown}Into`];
-          const cmdOppositeSupsub = cmd[oppositeSupsub]!;
-          cmdOppositeSupsub[`${updown}OutOf`] = insLeftOfMeUnlessAtEnd;
-          delete (cmdOppositeSupsub as any).deleteOutOf; // TODO - refactor so this method can be optional
-          if (supsub === 'sub') {
-            cmd.domFrag().addClass('mq-sup-only').children().last().remove();
-          }
-          this.remove();
-        };
-      })(
-        this,
-        'sub sup'.split(' ')[i] as 'sup' | 'sup',
-        'sup sub'.split(' ')[i] as 'sup' | 'sup',
-        'down up'.split(' ')[i] as 'up' | 'down'
-      );
+    for (let i = 0; i < 2; i += 1) {
+      const cmd: SupSub = this;
+      const supsub = (['sub', 'sup'] as const)[i];
+      const oppositeSupsub = (['sup', 'sub'] as const)[i];
+      const updown = (['down', 'up'] as const)[i];
+      const cmdSubSub = cmd[supsub]!;
+
+      cmdSubSub.deleteOutOf = function (dir: Direction, cursor: Cursor) {
+        cursor.insDirOf(this[dir] ? (-dir as Direction) : dir, this.parent);
+        if (!this.isEmpty()) {
+          const end = this.getEnd(dir);
+          this.children()
+            .disown()
+            .withDirAdopt(
+              dir,
+              cursor.parent,
+              cursor[dir],
+              cursor[-dir as Direction]
+            )
+            .domFrag()
+            .insDirOf(-dir as Direction, cursor.domFrag());
+          cursor[-dir as Direction] = end;
+        }
+        cmd.supsub = oppositeSupsub;
+        delete cmd[supsub];
+        delete cmd[`${updown}Into`];
+        const cmdOppositeSupsub = cmd[oppositeSupsub]!;
+        cmdOppositeSupsub[`${updown}OutOf`] = insLeftOfMeUnlessAtEnd;
+        delete (cmdOppositeSupsub as any).deleteOutOf; // TODO - refactor so this method can be optional
+        if (supsub === 'sub') {
+          cmd.domFrag().addClass('mq-sup-only').children().last().remove();
+        }
+        this.remove();
+      };
+    }
   }
 }
 
@@ -613,94 +702,49 @@ function insLeftOfMeUnlessAtEnd(this: MQNode, cursor: Cursor) {
   return undefined;
 }
 
-class SubscriptCommand extends SupSub {
-  supsub = 'sub' as const;
+const subMathspeakTemplate = ['Subscript,', ', Baseline'];
+const supMathspeakTemplate = ['Superscript,', ', Baseline'];
+const supSubMathspeakTemplate = [
+  'Subscript,',
+  ', Baseline Superscript,',
+  ', Baseline'
+];
 
-  domView = new DOMView(1, (blocks) =>
-    h('span', { class: 'mq-supsub mq-non-leaf' }, [
-      h.block('span', { class: 'mq-sub' }, blocks[0]),
-      h('span', { style: 'display:inline-block;width:0' }, [
-        h.text(U_ZERO_WIDTH_SPACE)
-      ])
-    ])
-  );
-
-  textTemplate = ['_'];
-
-  mathspeakTemplate = ['Subscript,', ', Baseline'];
-
-  ariaLabel = 'subscript';
-
-  finalizeTree() {
-    this.downInto = this.sub = this.getEnd(L);
-    this.sub.upOutOf = insLeftOfMeUnlessAtEnd;
-    super.finalizeTree();
+/** Assumes innerText satisfies the `intRgx` */
+function wholeNumberPower(sup: MQNode, innerText: string) {
+  // Simple cases
+  if (innerText === '0') {
+    return 'to the 0 power';
+  } else if (innerText === '2') {
+    return 'squared';
+  } else if (innerText === '3') {
+    return 'cubed';
   }
+
+  // More complex cases.
+  var suffix = '';
+  // Limit suffix addition to exponents < 1000.
+  if (/^[+-]?\d{1,3}$/.test(innerText)) {
+    if (/(11|12|13|4|5|6|7|8|9|0)$/.test(innerText)) {
+      suffix = 'th';
+    } else if (/1$/.test(innerText)) {
+      suffix = 'st';
+    } else if (/2$/.test(innerText)) {
+      suffix = 'nd';
+    } else if (/3$/.test(innerText)) {
+      suffix = 'rd';
+    }
+  }
+  var innerMathspeak = typeof sup === 'object' ? sup.mathspeak() : innerText;
+  return 'to the ' + innerMathspeak + suffix + ' power';
 }
-LatexCmds.subscript = LatexCmds._ = SubscriptCommand;
+
+LatexCmds.subscript = LatexCmds._ = () => new SupSub('sub');
 
 LatexCmds.superscript =
   LatexCmds.supscript =
   LatexCmds['^'] =
-    class SuperscriptCommand extends SupSub {
-      supsub = 'sup' as const;
-
-      domView = new DOMView(1, (blocks) =>
-        h('span', { class: 'mq-supsub mq-non-leaf mq-sup-only' }, [
-          h.block('span', { class: 'mq-sup' }, blocks[0])
-        ])
-      );
-
-      textTemplate = ['^(', ')'];
-      mathspeak(opts?: MathspeakOptions) {
-        // Simplify basic exponent speech for common whole numbers.
-        var child = this.upInto;
-        if (child !== undefined) {
-          // Calculate this item's inner text to determine whether to shorten the returned speech.
-          // Do not calculate its inner mathspeak now until we know that the speech is to be truncated.
-          // Since the mathspeak computation is recursive, we want to call it only once in this function to avoid performance bottlenecks.
-          var innerText = getCtrlSeqsFromBlock(child);
-          // If the superscript is a whole number, shorten the speech that is returned.
-          if ((!opts || !opts.ignoreShorthand) && intRgx.test(innerText)) {
-            // Simple cases
-            if (innerText === '0') {
-              return 'to the 0 power';
-            } else if (innerText === '2') {
-              return 'squared';
-            } else if (innerText === '3') {
-              return 'cubed';
-            }
-
-            // More complex cases.
-            var suffix = '';
-            // Limit suffix addition to exponents < 1000.
-            if (/^[+-]?\d{1,3}$/.test(innerText)) {
-              if (/(11|12|13|4|5|6|7|8|9|0)$/.test(innerText)) {
-                suffix = 'th';
-              } else if (/1$/.test(innerText)) {
-                suffix = 'st';
-              } else if (/2$/.test(innerText)) {
-                suffix = 'nd';
-              } else if (/3$/.test(innerText)) {
-                suffix = 'rd';
-              }
-            }
-            var innerMathspeak =
-              typeof child === 'object' ? child.mathspeak() : innerText;
-            return 'to the ' + innerMathspeak + suffix + ' power';
-          }
-        }
-        return super.mathspeak();
-      }
-
-      ariaLabel = 'superscript';
-      mathspeakTemplate = ['Superscript,', ', Baseline'];
-      finalizeTree() {
-        this.upInto = this.sup = this.getEnd(R);
-        this.sup.downOutOf = insLeftOfMeUnlessAtEnd;
-        super.finalizeTree();
-      }
-    };
+    () => new SupSub('sup');
 
 class SummationNotation extends MathCommand {
   constructor(ch: string, symbol: string, ariaLabel?: string) {
@@ -727,25 +771,25 @@ class SummationNotation extends MathCommand {
   latexRecursive(ctx: LatexContext) {
     this.checkCursorContextOpen(ctx);
 
-    ctx.latex += this.ctrlSeq + '_{';
-    let beforeLength = ctx.latex.length;
+    ctx.uncleanedLatex += this.ctrlSeq + '_{';
+    let beforeLength = ctx.uncleanedLatex.length;
     this.getEnd(L).latexRecursive(ctx);
-    let afterLength = ctx.latex.length;
+    let afterLength = ctx.uncleanedLatex.length;
     if (afterLength === beforeLength) {
       // nothing was written so we write a space
-      ctx.latex += ' ';
+      ctx.uncleanedLatex += ' ';
     }
 
-    ctx.latex += '}^{';
-    beforeLength = ctx.latex.length;
+    ctx.uncleanedLatex += '}^{';
+    beforeLength = ctx.uncleanedLatex.length;
     this.getEnd(R).latexRecursive(ctx);
-    afterLength = ctx.latex.length;
+    afterLength = ctx.uncleanedLatex.length;
     if (beforeLength === afterLength) {
       // nothing was written so we write a space
-      ctx.latex += ' ';
+      ctx.uncleanedLatex += ' ';
     }
 
-    ctx.latex += '}';
+    ctx.uncleanedLatex += '}';
     this.checkCursorContextClose(ctx);
   }
   mathspeak() {
@@ -884,7 +928,7 @@ var Fraction =
         var numText = getCtrlSeqsFromBlock(this.getEnd(L));
         var denText = getCtrlSeqsFromBlock(this.getEnd(R));
 
-        // Shorten mathspeak value for whole number fractions whose denominator is less than 10.
+        // Shorten mathspeak value for whole number fractions whose denominator has a special spoken form.
         if (
           (!opts || !opts.ignoreShorthand) &&
           intRgx.test(numText) &&
@@ -897,7 +941,7 @@ var Fraction =
           } else if (denText === '3') {
             newDenSpeech = isSingular ? 'third' : 'thirds';
           } else if (denText === '4') {
-            newDenSpeech = isSingular ? 'quarter' : 'quarters';
+            newDenSpeech = isSingular ? 'fourth' : 'fourths';
           } else if (denText === '5') {
             newDenSpeech = isSingular ? 'fifth' : 'fifths';
           } else if (denText === '6') {
@@ -908,28 +952,41 @@ var Fraction =
             newDenSpeech = isSingular ? 'eighth' : 'eighths';
           } else if (denText === '9') {
             newDenSpeech = isSingular ? 'ninth' : 'ninths';
+          } else if (denText === '10') {
+            newDenSpeech = isSingular ? 'tenth' : 'tenths';
+          } else if (denText === '11') {
+            newDenSpeech = isSingular ? 'eleventh' : 'elevenths';
+          } else if (denText === '12') {
+            newDenSpeech = isSingular ? 'twelfth' : 'twelfths';
+          } else if (denText === '100') {
+            newDenSpeech = isSingular ? 'hundredth' : 'hundredths';
           }
           if (newDenSpeech !== '') {
             var output = '';
             // Handle the case of an integer followed by a simplified fraction such as 1\frac{1}{2}.
             // Such combinations should be spoken aloud as "1 and 1 half."
             // Start at the left sibling of the fraction and continue leftward until something other than a digit or whitespace is found.
-            var precededByInteger = false;
+            let sawDigit = false;
+
+            let sibling;
+            // Scan until you see something other than a digit or space
             for (
-              var sibling: NodeRef | undefined = this[L];
-              sibling && sibling[L] !== undefined;
+              sibling = this[L];
+              sibling &&
+              sibling.ctrlSeq &&
+              (sibling.ctrlSeq === '\\ ' || intRgx.test(sibling.ctrlSeq ?? ''));
               sibling = sibling[L]
             ) {
-              // Ignore whitespace
-              if (sibling.ctrlSeq === '\\ ') {
-                continue;
-              } else if (intRgx.test(sibling.ctrlSeq || '')) {
-                precededByInteger = true;
-              } else {
-                precededByInteger = false;
-                break;
+              if (intRgx.test(sibling.ctrlSeq)) {
+                sawDigit = true;
               }
             }
+            const lastNodeSeen = sibling;
+
+            // `precededByInteger` is true if everything we saw while scanning is digits and spaces, and
+            // we saw at least one digit.
+            const precededByInteger =
+              sawDigit && !(lastNodeSeen && lastNodeSeen.ctrlSeq === '.');
             if (precededByInteger) {
               output += 'and ';
             }
@@ -1069,7 +1126,7 @@ class Token extends MQSymbol {
   latexRecursive(ctx: LatexContext): void {
     this.checkCursorContextOpen(ctx);
 
-    ctx.latex += '\\token{' + this.tokenId + '}';
+    ctx.uncleanedLatex += `${this.ctrlSeq}{` + this.tokenId + '}';
 
     this.checkCursorContextClose(ctx);
   }
@@ -1106,6 +1163,18 @@ class Token extends MQSymbol {
   }
 }
 LatexCmds.token = Token;
+
+/**
+ * Similar to Token, but for displaying the name of a token rather than
+ * its value. Leverages Token class for functionality allows differentiation
+ * for rendering purposes.
+ */
+class TokenName extends Token {
+  ctrlSeq = '\\tokenName';
+  textTemplate = ['tokenName(', ')'];
+  ariaLabel = 'token name';
+}
+LatexCmds.tokenName = TokenName;
 
 class SquareRoot extends MathCommand {
   ctrlSeq = '\\sqrt';
@@ -1144,7 +1213,7 @@ class SquareRoot extends MathCommand {
     super.deleteTowards(dir, cursor);
   }
 }
-LatexCmds.sqrt = SquareRoot;
+LatexCmds.sqrt = CharCmds['√'] = SquareRoot;
 
 LatexCmds.hat = class Hat extends MathCommand {
   ctrlSeq = '\\hat';
@@ -1175,11 +1244,11 @@ class NthRoot extends SquareRoot {
   latexRecursive(ctx: LatexContext) {
     this.checkCursorContextOpen(ctx);
 
-    ctx.latex += '\\sqrt[';
+    ctx.uncleanedLatex += '\\sqrt[';
     this.getEnd(L).latexRecursive(ctx);
-    ctx.latex += ']{';
+    ctx.uncleanedLatex += ']{';
     this.getEnd(R).latexRecursive(ctx);
-    ctx.latex += '}';
+    ctx.uncleanedLatex += '}';
 
     this.checkCursorContextClose(ctx);
   }
@@ -1328,9 +1397,9 @@ class Bracket extends DelimsNode {
   latexRecursive(ctx: LatexContext) {
     this.checkCursorContextOpen(ctx);
 
-    ctx.latex += '\\left' + this.sides[L].ctrlSeq;
+    ctx.uncleanedLatex += '\\left' + this.sides[L].ctrlSeq;
     this.getEnd(L).latexRecursive(ctx);
-    ctx.latex += '\\right' + this.sides[R].ctrlSeq;
+    ctx.uncleanedLatex += '\\right' + this.sides[R].ctrlSeq;
 
     this.checkCursorContextClose(ctx);
   }
@@ -1754,10 +1823,14 @@ class MathFieldNode extends MathCommand {
   name: string;
   ctrlSeq = '\\MathQuillMathField';
   domView = new DOMView(1, (blocks) => {
+    const spacingBugAppend = hasSpacingBug() ? ' mq-has-spacing-bug' : '';
     return h('span', { class: 'mq-editable-field' }, [
       h.block(
         'span',
-        { class: 'mq-root-block', 'aria-hidden': 'true' },
+        {
+          class: 'mq-root-block' + spacingBugAppend,
+          'aria-hidden': 'true'
+        },
         blocks[0]
       )
     ]);
@@ -1869,7 +1942,7 @@ class EmbedNode extends MQSymbol {
   latexRecursive(ctx: LatexContext): void {
     this.checkCursorContextOpen(ctx);
 
-    ctx.latex += this.latex();
+    ctx.uncleanedLatex += this.latex();
 
     this.checkCursorContextClose(ctx);
   }

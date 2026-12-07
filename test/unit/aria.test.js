@@ -28,19 +28,36 @@ suite('aria', function () {
     staticMath.latex('1+\\frac{1}{x}');
     var ariaHiddenChildren = $(container).find('[aria-hidden]="true"');
     assert.equal(ariaHiddenChildren.length, 2, '2 aria-hidden elements');
-    assert.ok(
-      ariaHiddenChildren[1].nodeName,
-      'textarea',
+    assert.equal(
+      ariaHiddenChildren[0].nodeName,
+      'TEXTAREA',
       'aria-hidden is set on static math textarea'
     );
     assert.ok(
       ariaHiddenChildren[1].classList.contains('mq-root-block'),
       'aria-hidden is set on mq-root-block'
     );
+
+    staticMath.config({ tabindex: 0 });
+    var ariaHiddenChildren = $(container).find('[aria-hidden]="true"');
+    assert.equal(ariaHiddenChildren.length, 2, '2 aria-hidden elements');
+    assert.equal(
+      ariaHiddenChildren[0].nodeName,
+      'SPAN',
+      'aria-hidden is set on mathspeak span when tabbable'
+    );
+
+    staticMath.config({ tabindex: -1 });
+    var ariaHiddenChildren = $(container).find('[aria-hidden]="true"');
+    assert.equal(
+      ariaHiddenChildren[0].nodeName,
+      'TEXTAREA',
+      'aria-hidden is again set on textarea when no longer tabbable'
+    );
   });
 
   test('Tabbable static math aria-hidden', function () {
-    var staticMath = MQ.StaticMath(container, { tabbable: true });
+    var staticMath = MQ.StaticMath(container, { tabindex: 0 });
     staticMath.latex('1+\\frac{1}{x}');
     var ariaHiddenChildren = $(container).find('[aria-hidden]="true"');
     // There will be two hidden children: the raw text of the field, and its mathspeak representation.
@@ -236,6 +253,36 @@ suite('aria', function () {
     assertAriaEqual('1');
     mathField.keystroke('Backspace');
     assertAriaEqual('left parenthesis');
+  });
+
+  test('testing mathspeak for mixed fractions', function () {
+    const mq = mathField;
+    mq.latex('1+2\\frac{3}{4}');
+    mq.select();
+    assert.equal(mq.mathspeak().trim(), '1 plus 2 and 3 fourths');
+
+    mq.latex('1.2\\frac{3}{4}');
+    mq.select();
+    assert.equal(mq.mathspeak().trim(), '1.2 3 fourths');
+
+    mq.latex('a\\frac{3}{4}');
+    mq.select();
+    assert.equal(mq.mathspeak().trim(), '"a" 3 fourths');
+
+    mq.latex('a1\\frac{3}{4}');
+    mq.select();
+    assert.equal(mq.mathspeak().trim(), '"a" 1 and 3 fourths');
+
+    mq.latex('1\\left(x\\right)\\frac{3}{4}');
+    mq.select();
+    assert.equal(
+      mq.mathspeak().trim(),
+      '1 left parenthesis, "x" , right parenthesis 3 fourths'
+    );
+
+    mq.latex('1+2\\ \\ \\frac{3}{4}');
+    mq.select();
+    assert.equal(mq.mathspeak().trim(), '1 plus 2 and 3 fourths');
   });
 
   test('testing beginning and end alerts', function () {

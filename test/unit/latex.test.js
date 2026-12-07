@@ -328,9 +328,320 @@ suite('latex', function () {
           assert.equal(mq.latex(), '\\token{12}');
         });
       });
+
+      suite('\\tokenName', function () {
+        test('parsing and serializing', function () {
+          mq.latex('\\tokenName{12}');
+          assert.equal(mq.latex(), '\\tokenName{12}');
+        });
+      });
     });
 
-    suite('.selection()', function () {
+    suite('setting .selection()', function () {
+      test('cursor only', function () {
+        mq.latex(
+          '\\sqrt{2}+1+\\frac{1}{\\sqrt{2}}+\\sqrt{\\sqrt{\\sqrt{\\frac{1}{2+2}}}}'
+        );
+        mq.clearSelection();
+        mq.keystroke('Ctrl-Home');
+
+        function assertSelectionCanBeSet(key) {
+          if (key) {
+            mq.keystroke(key);
+          }
+
+          const original = mq.selection();
+          mq.clearSelection();
+          mq.selection(original);
+          const restored = mq.selection();
+
+          assert.equal(
+            JSON.stringify(restored, null, 2),
+            JSON.stringify(original, null, 2)
+          );
+        }
+
+        // run from left to right asserting that we can reset the cursor position in every position
+        assertSelectionCanBeSet();
+        for (let i = 0; i < 26; i++) {
+          assertSelectionCanBeSet('Right');
+        }
+
+        const selectionAfterLoop = mq.selection();
+        assertSelectionCanBeSet('Right');
+        const selectionAfterFirstRight = mq.selection();
+        assert.equal(
+          selectionAfterLoop.endIndex + 1,
+          selectionAfterFirstRight.endIndex,
+          'this right arrow does move selection after the loop'
+        );
+
+        assertSelectionCanBeSet('Right');
+        const selectionAftersecondRight = mq.selection();
+        assert.equal(
+          selectionAfterFirstRight.endIndex,
+          selectionAftersecondRight.endIndex,
+          'we have reached the end'
+        );
+      });
+      test('does not update selection if latex does not match', function () {
+        const startingLatex = 'abcdefghi';
+        mq.latex(startingLatex);
+        mq.keystroke('Ctrl-Home');
+        mq.keystroke('Right');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+        const originalSelection = mq.selection();
+
+        mq.keystroke('Backspace');
+        const selectionAfterBackspace = mq.selection();
+
+        mq.selection(originalSelection);
+        const failedRestoredSelection = mq.selection();
+
+        mq.latex(startingLatex);
+        mq.selection(originalSelection);
+        const successfulRestoredSelection = mq.selection();
+
+        assert.ok(
+          JSON.stringify(originalSelection, null, 2) !==
+            JSON.stringify(selectionAfterBackspace, null, 2),
+          'selection changed after backspace'
+        );
+
+        assert.equal(
+          JSON.stringify(selectionAfterBackspace, null, 2),
+          JSON.stringify(failedRestoredSelection, null, 2),
+          'selection not mutated if latex has changed'
+        );
+
+        assert.equal(
+          JSON.stringify(originalSelection, null, 2),
+          JSON.stringify(successfulRestoredSelection, null, 2),
+          'can restore selection succesfully if latex matches'
+        );
+      });
+      test('empty latex still has a selection', function () {
+        mq.latex('');
+
+        const emptySelection = mq.selection();
+        assert.equal(
+          emptySelection.startIndex,
+          0,
+          'empty selection has startIndex=0'
+        );
+        assert.equal(
+          emptySelection.endIndex,
+          0,
+          'empty selection has endIndex=0'
+        );
+
+        mq.latex('abc');
+        const abcSelection = mq.selection();
+
+        mq.selection(emptySelection);
+        const failedRestoredSelection = mq.selection();
+
+        assert.equal(
+          JSON.stringify(abcSelection, null, 2),
+          JSON.stringify(failedRestoredSelection, null, 2),
+          'restoring selection failed'
+        );
+
+        mq.latex('');
+        mq.selection(emptySelection);
+        const successfulRestoredSelection = mq.selection();
+        assert.equal(
+          JSON.stringify(emptySelection, null, 2),
+          JSON.stringify(successfulRestoredSelection, null, 2),
+          'restoring selection failed'
+        );
+      });
+      test('always restores selection with cursor left of anticursor', function () {
+        mq.latex('abc');
+        const endSelection = mq.selection();
+        assert.equal(
+          endSelection.startIndex,
+          3,
+          'endSelection has startIndex=3'
+        );
+        assert.equal(endSelection.endIndex, 3, 'endSelection has endIndex=3');
+
+        mq.keystroke('Shift-Left');
+        mq.keystroke('Shift-Left');
+        mq.keystroke('Shift-Left');
+        const rightToLeftSelection = mq.selection();
+        assert.equal(
+          rightToLeftSelection.startIndex,
+          0,
+          'rightToLeft has startIndex=0'
+        );
+        assert.equal(
+          rightToLeftSelection.endIndex,
+          3,
+          'rightToLeft has endIndex=3'
+        );
+
+        mq.keystroke('Ctrl-Home');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+        const leftToRightSelection = mq.selection();
+        assert.equal(
+          rightToLeftSelection.startIndex,
+          0,
+          'rightToLeft has startIndex=0'
+        );
+        assert.equal(
+          rightToLeftSelection.endIndex,
+          3,
+          'rightToLeft has endIndex=3'
+        );
+
+        mq.selection(endSelection);
+        assert.equal(
+          mq.selection().startIndex,
+          3,
+          'restored endSelection has startIndex=3'
+        );
+        assert.equal(
+          mq.selection().endIndex,
+          3,
+          'restored endSelection has endIndex=3'
+        );
+
+        mq.selection(rightToLeftSelection);
+        mq.keystroke('Shift-Right');
+        assert.equal(
+          mq.selection().startIndex,
+          1,
+          'Shift-Right moves head to right'
+        );
+        mq.keystroke('Shift-Left');
+        assert.equal(
+          mq.selection().startIndex,
+          0,
+          'Shift-Left moves head to left'
+        );
+        mq.keystroke('Shift-Left');
+        assert.equal(
+          mq.selection().startIndex,
+          0,
+          'Shift-Left now does nothing'
+        );
+        mq.keystroke('Shift-Right');
+        assert.equal(
+          mq.selection().startIndex,
+          1,
+          'Shift-Right moves head to right'
+        );
+
+        mq.selection(endSelection);
+        mq.selection(leftToRightSelection);
+        mq.keystroke('Shift-Right');
+        assert.equal(
+          mq.selection().startIndex,
+          1,
+          'Shift-Right moves head to right'
+        );
+        mq.keystroke('Shift-Left');
+        assert.equal(
+          mq.selection().startIndex,
+          0,
+          'Shift-Left moves head to left'
+        );
+        mq.keystroke('Shift-Left');
+        assert.equal(
+          mq.selection().startIndex,
+          0,
+          'Shift-Left now does nothing'
+        );
+        mq.keystroke('Shift-Right');
+        assert.equal(
+          mq.selection().startIndex,
+          1,
+          'Shift-Right moves head to right'
+        );
+      });
+      test('entire selection works', function () {
+        mq.latex('abc');
+        mq.select();
+
+        const entireSelection = mq.selection();
+        assert.equal(entireSelection.startIndex, 0, 'startIndex = 0');
+        assert.equal(entireSelection.endIndex, 3, 'endIndex = 3');
+
+        mq.clearSelection();
+        const clearedSelection = mq.selection();
+        assert.equal(clearedSelection.startIndex, 0, 'cleared startIndex = 0');
+        assert.equal(clearedSelection.endIndex, 0, 'cleared endIndex = 0');
+        mq.selection(entireSelection);
+        const restoredSelection = mq.selection();
+        console.log('restoredSelection: ', restoredSelection);
+        assert.equal(
+          JSON.stringify(restoredSelection, null, 2),
+          JSON.stringify(entireSelection, null, 2),
+          'can restore entire selection'
+        );
+      });
+      test('simple selection', function () {
+        mq.latex('abcdefghi');
+
+        mq.clearSelection();
+        mq.keystroke('Ctrl-Home');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+
+        const originalSnapShot = mq.selection();
+        mq.clearSelection();
+        mq.selection(originalSnapShot);
+
+        const restoredSnapShot = mq.selection();
+        assert.equal(
+          JSON.stringify(restoredSnapShot, null, 2),
+          JSON.stringify(originalSnapShot, null, 2),
+          'can restore selection'
+        );
+        assert.equal(restoredSnapShot.startIndex, 0, 'has correct startIndex');
+        assert.equal(restoredSnapShot.endIndex, 5, 'has correct endIndex');
+      });
+
+      test('complicated latex', function () {
+        mq.latex(
+          '1+\\frac{1}{\\sqrt{2}}+\\sqrt{\\sqrt{\\sqrt{\\frac{1}{2+2}}}}'
+        );
+
+        mq.clearSelection();
+        mq.keystroke('Ctrl-Home');
+        mq.keystroke('Right');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+        mq.keystroke('Shift-Right');
+
+        const originalSnapShot = mq.selection();
+        mq.clearSelection();
+        mq.selection(originalSnapShot);
+        const restoredSnapShot = mq.selection();
+        assert.equal(
+          JSON.stringify(restoredSnapShot, null, 2),
+          JSON.stringify(originalSnapShot, null, 2),
+          'can restore selection'
+        );
+        assert.equal(restoredSnapShot.startIndex, 1, 'has correct startIndex');
+        assert.equal(restoredSnapShot.endIndex, 55, 'has correct endIndex');
+      });
+    });
+
+    suite('reading .selection()', function () {
+      var mq2;
+      setup(function () {
+        mq2 = MQ.MathField($('<span></span>').appendTo('#mock')[0]);
+      });
+
       function assertSelection(str, expected, commands) {
         mq.latex(str);
         commands.split(' ').forEach((cmd) => {
@@ -370,6 +681,20 @@ suite('latex', function () {
         // if (sel.startIndex !== expectedStart) debugger;
         assert.equal(sel.startIndex, expectedStart, 'start position');
         assert.equal(sel.endIndex, expectedEnd, 'end position');
+
+        // build a separate mq, set the latex, and try to restore the selection.
+        // double check that the result from reading the selection matches what
+        // we tried setting
+        const originalSnapShot = mq.selection();
+        mq2.latex('');
+        mq2.latex(originalSnapShot.latex);
+        mq2.selection(originalSnapShot);
+        const restoredSnapShot = mq2.selection();
+        assert.equal(
+          JSON.stringify(restoredSnapShot, null, 2),
+          JSON.stringify(originalSnapShot, null, 2),
+          'can restore selection'
+        );
       }
 
       function executeCases(cases, startKeys, repeatKey) {
@@ -586,6 +911,62 @@ suite('latex', function () {
         executeCases(twoShiftLeftCases, ['Left Left'], 'Shift-Left');
         executeCases(fourShiftLeftCases, ['Left Left Left Left'], 'Shift-Left');
       });
+    });
+
+    test('.domNodeToSpan(...)', function () {
+      mq.latex('\\frac{abc}{\\token{1}\\token{2}\\token{3}}');
+
+      function domNodeToSpan(node) {
+        const s = mq.domNodeToSpan(node);
+        if (!s) return '';
+        return `${s.startIndex} ${s.latex.slice(s.startIndex, s.endIndex)}`;
+      }
+
+      const root = document.querySelector('#mock .mq-root-block');
+
+      function getSpan(selector) {
+        return domNodeToSpan(root.querySelector(selector));
+      }
+
+      assert.equal(
+        getSpan('.mq-fraction'),
+        '0 \\frac{abc}{\\token{1}\\token{2}\\token{3}}'
+      );
+      assert.equal(getSpan('.mq-numerator'), '6 abc');
+      assert.equal(
+        getSpan('.mq-denominator'),
+        '11 \\token{1}\\token{2}\\token{3}'
+      );
+      assert.equal(getSpan('.mq-numerator :nth-child(1)'), '6 a');
+      assert.equal(getSpan('.mq-numerator :nth-child(2)'), '7 b');
+      assert.equal(getSpan('.mq-numerator :nth-child(3)'), '8 c');
+      assert.equal(getSpan('.mq-denominator :nth-child(1)'), '11 \\token{1}');
+      assert.equal(getSpan('.mq-denominator :nth-child(2)'), '20 \\token{2}');
+      assert.equal(getSpan('.mq-denominator :nth-child(3)'), '29 \\token{3}');
+
+      const span1 = document.createElement('span');
+      span1.className = 'nest-1';
+      const span2 = document.createElement('span');
+      span2.className = 'nest-2';
+      span1.appendChild(span2);
+
+      // Nested children of non-groups such as tokens should also be treated as the node.
+      root.querySelector('.mq-denominator :nth-child(2)').appendChild(span1);
+
+      assert.equal(getSpan('.nest-1'), '20 \\token{2}');
+      assert.equal(getSpan('.nest-2'), '20 \\token{2}');
+
+      // Nested children of groups such as numerators should also be treated as the group.
+      root.querySelector('.mq-numerator').appendChild(span1);
+
+      assert.equal(getSpan('.nest-1'), '6 abc');
+      assert.equal(getSpan('.nest-2'), '6 abc');
+
+      // sin breaks apart.
+      mq.latex('\\sin');
+      assert.equal(getSpan('.mq-root-block :nth-child(1)'), '0 \\s');
+      assert.equal(getSpan('.mq-root-block :nth-child(2)'), '2 i');
+      assert.equal(getSpan('.mq-root-block :nth-child(3)'), '3 n');
     });
   });
 

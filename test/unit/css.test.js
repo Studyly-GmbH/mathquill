@@ -63,11 +63,21 @@ suite('CSS', function () {
     assert.ok(testVal > 0, 'this should be truthy');
   });
 
+  test('comma has custom class', function () {
+    var mq = MQ.MathField($('<span></span>').appendTo('#mock')[0]);
+    mq.latex(',');
+    var spans = $(mq.el()).find('.mq-root-block').find('span');
+    assert.equal(spans.length, 1, 'we have one span');
+    assert.ok($(spans[0]).hasClass('mq-comma'), 'comma class applied');
+  });
+
   test('unary PlusMinus before separator', function () {
     var mq = MQ.MathField($('<span></span>').appendTo('#mock')[0]);
     mq.latex('(-1,-1-1)-1,(+1;+1+1)+1,(\\pm1,\\pm1\\pm1)\\pm1');
     var spans = $(mq.el()).find('.mq-root-block').find('span');
-    assert.equal(spans.length, 35, 'PlusMinus expression parsed incorrectly');
+    // Studyly fork: each "+" renders an outer <wbr> wrapper plus an inner
+    // operator span, so it counts twice and is asserted on its inner span.
+    assert.equal(spans.length, 39, 'PlusMinus expression parsed incorrectly');
     function isBinaryOperator(i) {
       return $(spans[i]).hasClass('mq-binary-operator');
     }
@@ -82,21 +92,22 @@ suite('CSS', function () {
     assertUnaryOperator(4, '(-1,-');
     assertBinaryOperator(6, '(-1,-1-');
     assertBinaryOperator(9, '(-1,-1-1)-');
-    assertUnaryOperator(13, '(-1,-1-1)-1,(+');
-    assertUnaryOperator(16, '(-1,-1-1)-1,(+1;+');
-    assertBinaryOperator(18, '(-1,-1-1)-1,(+1;+1+');
-    assertBinaryOperator(21, '(-1,-1-1)-1,(+1;+1+1)+');
-    assertUnaryOperator(25, '(-1,-1-1)-1,(+1;+1+1)+1,(pm');
-    assertUnaryOperator(28, '(-1,-1-1)-1,(+1;+1+1)+1,(pm1,pm');
-    assertBinaryOperator(30, '(-1,-1-1)-1,(+1;+1+1)+1,(pm1,pm1pm');
-    assertBinaryOperator(33, '(-1,-1-1)-1,(+1;+1+1)+1,(pm1,pm1pm1)pm');
+    assertUnaryOperator(14, '(-1,-1-1)-1,(+');
+    assertUnaryOperator(18, '(-1,-1-1)-1,(+1;+');
+    assertBinaryOperator(21, '(-1,-1-1)-1,(+1;+1+');
+    assertBinaryOperator(25, '(-1,-1-1)-1,(+1;+1+1)+');
+    assertUnaryOperator(29, '(-1,-1-1)-1,(+1;+1+1)+1,(pm');
+    assertUnaryOperator(32, '(-1,-1-1)-1,(+1;+1+1)+1,(pm1,pm');
+    assertBinaryOperator(34, '(-1,-1-1)-1,(+1;+1+1)+1,(pm1,pm1pm');
+    assertBinaryOperator(37, '(-1,-1-1)-1,(+1;+1+1)+1,(pm1,pm1pm1)pm');
   });
 
   test('proper unary/binary within style block', function () {
     var mq = MQ.MathField($('<span></span>').appendTo('#mock')[0]);
     mq.latex('\\class{dummy}{-}2\\class{dummy}{+}4');
     var spans = $(mq.el()).find('.mq-root-block').find('span');
-    assert.equal(spans.length, 6, 'PlusMinus expression parsed incorrectly');
+    // Studyly fork: "+" adds an inner operator span inside its <wbr> wrapper.
+    assert.equal(spans.length, 7, 'PlusMinus expression parsed incorrectly');
 
     function isBinaryOperator(i) {
       return $(spans[i]).hasClass('mq-binary-operator');
@@ -109,25 +120,25 @@ suite('CSS', function () {
     }
 
     assertUnaryOperator(1, '\\class{dummy}{-}');
-    assertBinaryOperator(4, '\\class{dummy}{-}2\\class{dummy}{+}');
+    assertBinaryOperator(5, '\\class{dummy}{-}2\\class{dummy}{+}');
 
     mq.latex('\\textcolor{red}{-}2\\textcolor{green}{+}4');
     spans = $(mq.el()).find('.mq-root-block').find('span');
-    assert.equal(spans.length, 6, 'PlusMinus expression parsed incorrectly');
+    assert.equal(spans.length, 7, 'PlusMinus expression parsed incorrectly');
 
     assertUnaryOperator(1, '\\textcolor{red}{-}');
-    assertBinaryOperator(4, '\\textcolor{red}{-}2\\textcolor{green}{+}');
+    assertBinaryOperator(5, '\\textcolor{red}{-}2\\textcolor{green}{+}');
 
     //test recursive depths
     mq.latex(
       '\\textcolor{red}{\\class{dummy}{-}}2\\textcolor{green}{\\class{dummy}{+}}4'
     );
     spans = $(mq.el()).find('.mq-root-block').find('span');
-    assert.equal(spans.length, 8, 'PlusMinus expression parsed incorrectly');
+    assert.equal(spans.length, 9, 'PlusMinus expression parsed incorrectly');
 
     assertUnaryOperator(2, '\\textcolor{red}{\\class{dummy}{-}}');
     assertBinaryOperator(
-      6,
+      7,
       '\\textcolor{red}{\\class{dummy}{-}}2\\textcolor{green}{\\class{dummy}{+}}'
     );
   });

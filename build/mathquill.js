@@ -34,6 +34,40 @@ var __assign = (this && this.__assign) || function () {
     return __assign.apply(this, arguments);
 };
 (function () {
+    var _hasSpacingBug;
+    function hasSpacingBug() {
+        if (_hasSpacingBug === undefined)
+            _hasSpacingBug = computeHasSpacingBug();
+        return _hasSpacingBug;
+    }
+    /**
+     * On webkit, we're seeing a bug where 1000 inline-block elements inside an inline-block parent
+     * would be spaced well, but the parent gets sized incorrectly by a few dozen pixels. This
+     * is likely due to some error in sub-pixel accumulation. True if that problem is detected.
+     */
+    function computeHasSpacingBug() {
+        var parent = document.createElement('span');
+        parent.style.display = 'inline-block';
+        for (var i = 0; i < 9; i++) {
+            makeChild(parent);
+        }
+        var lastChild = makeChild(parent);
+        document.body.appendChild(parent);
+        var diff = parent.getBoundingClientRect().right -
+            lastChild.getBoundingClientRect().right;
+        parent.remove();
+        // `diff` is 0 for most browsers, and 0.15625 when I test on Safari.
+        return diff > 0.05;
+    }
+    function makeChild(parent) {
+        var child = document.createElement('span');
+        child.style.display = 'inline-block';
+        child.innerText = '0';
+        // The exact margin doesn't really matter as long as it's not a multiple of 0.5px.
+        child.style.marginLeft = '0.7px';
+        parent.appendChild(child);
+        return child;
+    }
     var L = -1;
     var R = 1;
     var min = Math.min;
@@ -302,11 +336,15 @@ var __assign = (this && this.__assign) || function () {
             });
             this.msg = '';
             this.items = [];
+            this.firstMessageSent = false;
+            this.firstMessageTimeout = null;
             this.controller = controller;
         }
         Aria.prototype.attach = function () {
             var container = this.controller.container;
             if (this.span.parentNode !== container) {
+                // Append the element empty first to ensure screen readers detect the live region
+                // before any content is added. This fixes the issue where the first alert isn't announced.
                 domFrag(container).prepend(domFrag(this.span));
             }
         };
@@ -317,6 +355,8 @@ var __assign = (this && this.__assign) || function () {
                 // Some constructs include verbal shorthand (such as simple fractions and exponents).
                 // Since ARIA alerts relate to moving through interactive content, we don't want to use that shorthand if it exists
                 // since doing so may be ambiguous or confusing.
+                // For example, `x^2` normally has mathspeak '"x" squared', but when moving the cursor before the exponent,
+                // it speaks 'before Superscript, 2 , Baseline' since the alternative is 'before squared'.
                 var itemMathspeak = item.mathspeak({ ignoreShorthand: true });
                 if (shouldDescribe) {
                     // used to ensure item is described when cursor reaches block boundaries
@@ -348,6 +388,7 @@ var __assign = (this && this.__assign) || function () {
             return this.queue(dir === L ? 'beginning of' : 'end of');
         };
         Aria.prototype.alert = function (t) {
+            var _this_1 = this;
             this.attach();
             if (t)
                 this.queue(t);
@@ -364,7 +405,24 @@ var __assign = (this && this.__assign) || function () {
                     if (this.controller.options.logAriaAlerts && this.msg) {
                         console.log(this.msg);
                     }
-                    this.span.textContent = this.msg;
+                    // For the first message, use a 50ms delay to ensure the empty live region
+                    // is registered with screen readers before adding content. Screen readers need
+                    // actual time (not just a different execution context) to process the empty element.
+                    // We debounce to ensure that if multiple messages arrive within the first 50ms,
+                    // only the final message is announced (avoiding out-of-order announcements).
+                    if (!this.firstMessageSent) {
+                        if (this.firstMessageTimeout !== null) {
+                            clearTimeout(this.firstMessageTimeout);
+                        }
+                        this.firstMessageTimeout = setTimeout(function () {
+                            _this_1.firstMessageSent = true;
+                            _this_1.firstMessageTimeout = null;
+                            _this_1.span.textContent = _this_1.msg;
+                        }, 50);
+                    }
+                    else {
+                        this.span.textContent = this.msg;
+                    }
                 }
             }
             return this.clear();
@@ -1331,25 +1389,74 @@ var __assign = (this && this.__assign) || function () {
             return '';
         };
         NodeBase.prototype.latex = function () {
-            var ctx = { latex: '', startIndex: -1, endIndex: -1 };
+            var ctx = {
+                uncleanedLatex: '',
+                uncleanedStartIndex: -1,
+                uncleanedEndIndex: -1
+            };
             this.latexRecursive(ctx);
-            return ctx.latex;
+            return ctx.uncleanedLatex;
         };
         NodeBase.prototype.latexRecursive = function (_ctx) { };
         NodeBase.prototype.checkCursorContextOpen = function (ctx) {
+            var latexLength = ctx.uncleanedLatex.length;
             if (ctx.startSelectionBefore === this) {
-                ctx.startIndex = ctx.latex.length;
+                ctx.uncleanedStartIndex = latexLength;
             }
             if (ctx.endSelectionBefore === this) {
-                ctx.endIndex = ctx.latex.length;
+                ctx.uncleanedEndIndex = latexLength;
+            }
+            var restoreInfo = ctx.restoreInfo;
+            if (restoreInfo) {
+                if (latexLength === restoreInfo.uncleanedStartIndex) {
+                    if (restoreInfo.uncleanedEndIndex === restoreInfo.uncleanedStartIndex) {
+                        // caret
+                        if (latexLength === restoreInfo.uncleanedStartIndex) {
+                            restoreInfo.cursorParent = this.parent;
+                        }
+                    }
+                    else {
+                        // selection
+                        restoreInfo.selectionL = this;
+                    }
+                }
             }
         };
         NodeBase.prototype.checkCursorContextClose = function (ctx) {
+            var latexLength = ctx.uncleanedLatex.length;
             if (ctx.startSelectionAfter === this) {
-                ctx.startIndex = ctx.latex.length;
+                ctx.uncleanedStartIndex = latexLength;
             }
             if (ctx.endSelectionAfter === this) {
-                ctx.endIndex = ctx.latex.length;
+                ctx.uncleanedEndIndex = latexLength;
+            }
+            var restoreInfo = ctx.restoreInfo;
+            if (restoreInfo) {
+                if (latexLength === restoreInfo.uncleanedEndIndex) {
+                    if (restoreInfo.uncleanedStartIndex === restoreInfo.uncleanedEndIndex) {
+                        // caret
+                        if (!restoreInfo.cursorL) {
+                            restoreInfo.cursorL = this;
+                        }
+                        if (!restoreInfo.cursorParent) {
+                            restoreInfo.cursorParent = this.parent;
+                        }
+                        else if (restoreInfo.cursorParent === this.parent) {
+                            // this seems important for when we enter an empty MathBlock. For instance cursor in between "()" or
+                            // in an empty square root.
+                            restoreInfo.cursorParent = this;
+                            restoreInfo.cursorL = 0;
+                        }
+                    }
+                    else {
+                        // selection
+                        // it seems like when closing the selection we want the very first node that matches
+                        // the index, not any later ones.
+                        if (!restoreInfo.selectionR) {
+                            restoreInfo.selectionR = this;
+                        }
+                    }
+                }
             }
         };
         NodeBase.prototype.finalizeTree = function (_options, _dir) { };
@@ -1985,6 +2092,7 @@ var __assign = (this && this.__assign) || function () {
     }(Fragment));
     var ControllerBase = /** @class */ (function () {
         function ControllerBase(root, container, options) {
+            this.isMouseSelecting = false;
             this.textareaEventListeners = {};
             this.id = root.id;
             this.data = {};
@@ -1998,6 +2106,10 @@ var __assign = (this && this.__assign) || function () {
             this.cursor = root.cursor = new Cursor(root, options, this.getControllerSelf());
             // TODO: stop depending on root.cursor, and rm it
         }
+        ControllerBase.isControllerRoot = function (node) {
+            var ctrlr = node.controller;
+            return ctrlr && ctrlr.root === node;
+        };
         ControllerBase.prototype.getControllerSelf = function () {
             // dance we have to do to tell this thing it's a full controller
             return this;
@@ -2027,20 +2139,17 @@ var __assign = (this && this.__assign) || function () {
         };
         ControllerBase.prototype.setAriaLabel = function (ariaLabel) {
             var oldAriaLabel = this.getAriaLabel();
-            if (ariaLabel && typeof ariaLabel === 'string' && ariaLabel !== '') {
-                this.ariaLabel = ariaLabel;
-            }
-            else if (this.editable) {
+            if (!ariaLabel && this.editable) {
                 this.ariaLabel = 'Math Input';
             }
             else {
-                this.ariaLabel = '';
+                this.ariaLabel = ariaLabel;
             }
             // If this field doesn't have focus, update its computed mathspeak value.
             // We check for focus because updating the aria-label attribute of a focused element will cause most screen readers to announce the new value (in our case, label along with the expression's mathspeak).
             // If the field does have focus at the time, it will be updated once a blur event occurs.
             // Unless we stop using fake text inputs and emulating screen reader behavior, this is going to remain a problem.
-            if (this.ariaLabel !== oldAriaLabel && !this.containerHasFocus()) {
+            if (ariaLabel !== oldAriaLabel && !this.containerHasFocus()) {
                 this.updateMathspeak();
             }
             return this;
@@ -2272,7 +2381,11 @@ var __assign = (this && this.__assign) || function () {
                 var ctrlr = this.__controller, root = ctrlr.root, el = ctrlr.container;
                 ctrlr.createTextarea();
                 var contents = domFrag(el).addClass(classNames).children().detach();
-                root.setDOM(domFrag(h('span', { class: 'mq-root-block', 'aria-hidden': true }))
+                var spacingBugAppend = hasSpacingBug() ? ' mq-has-spacing-bug' : '';
+                root.setDOM(domFrag(h('span', {
+                    class: 'mq-root-block' + spacingBugAppend,
+                    'aria-hidden': true
+                }))
                     .appendTo(el)
                     .oneElement());
                 NodeBase.linkElementByBlockNode(root.domFrag().oneElement(), root);
@@ -2295,6 +2408,9 @@ var __assign = (this && this.__assign) || function () {
             };
             AbstractMathQuill.prototype.config = function (opts) {
                 config(this.__options, opts);
+                if (opts.tabindex !== undefined) {
+                    this.__controller.setTabindex(opts.tabindex);
+                }
                 return this;
             };
             AbstractMathQuill.prototype.el = function () {
@@ -2316,8 +2432,15 @@ var __assign = (this && this.__assign) || function () {
                 }
                 return this.__controller.exportLatex();
             };
-            AbstractMathQuill.prototype.selection = function () {
-                return this.__controller.exportLatexSelection();
+            AbstractMathQuill.prototype.selection = function (selection) {
+                if (selection) {
+                    this.__controller.restoreLatexSelection(selection);
+                    return this;
+                }
+                return this.__controller.exportLatexSelection().selection;
+            };
+            AbstractMathQuill.prototype.domNodeToSpan = function (dom) {
+                return this.__controller.domNodeToSpan(dom);
             };
             AbstractMathQuill.prototype.html = function () {
                 return this.__controller.root
@@ -2341,6 +2464,10 @@ var __assign = (this && this.__assign) || function () {
                     this.__controller.scrollHoriz();
                 return this;
             };
+            AbstractMathQuill.prototype.select = function () {
+                this.__controller.selectAll();
+                return this;
+            };
             AbstractMathQuill.prototype.blur = function () {
                 this.__controller.getTextarea().blur();
                 return this;
@@ -2357,10 +2484,6 @@ var __assign = (this && this.__assign) || function () {
                 this.__controller.editable = true;
                 this.__controller.addMouseEventListener();
                 this.__controller.editablesTextareaEvents();
-                return this;
-            };
-            EditableField.prototype.select = function () {
-                this.__controller.selectAll();
                 return this;
             };
             EditableField.prototype.clearSelection = function () {
@@ -2464,6 +2587,9 @@ var __assign = (this && this.__assign) || function () {
             EditableField.prototype.ignoreNextMousedown = function (fn) {
                 this.__controller.cursor.options.ignoreNextMousedown = fn;
                 return this;
+            };
+            EditableField.prototype.isUserSelecting = function () {
+                return this.__controller.isMouseSelecting;
             };
             return EditableField;
         }(AbstractMathQuill));
@@ -3058,7 +3184,8 @@ var __assign = (this && this.__assign) || function () {
                 // Furthermore, an input event with the value "u" is still processed in Linux and Chrome OS due to the down/up mismatch.
                 // The end result is that a spurious "u" is sent followed by the intended character.
                 // Due to how this feature works, it's vital to completely ignore Ctrl-Shift-U no matter how the input event appears to Mathquill as clearing the textarea by mistake breaks the expected input flow.
-                // JFYI @Martin This was reverted to not ignore Unidentified Keydown events again as this would break Android devices.
+                // Studyly fork: only ignore "Unidentified" together with Ctrl-Shift, since
+                // Android keyboards send a bare "Unidentified" keydown for normal typing.
                 if (keydown &&
                     !keydown.altKey &&
                     keydown.ctrlKey &&
@@ -3096,6 +3223,7 @@ var __assign = (this && this.__assign) || function () {
                     textarea.value = '';
             }
             function onPaste(e) {
+                var _c;
                 everyTick.trigger();
                 if (e.target !== textarea)
                     return;
@@ -3114,6 +3242,12 @@ var __assign = (this && this.__assign) || function () {
                 if (document.activeElement !== textarea) {
                     textarea.focus();
                 }
+                var clipboardEvent = e instanceof ClipboardEvent ? e : undefined;
+                if (clipboardEvent && ((_c = controller.options) === null || _c === void 0 ? void 0 : _c.overridePaste)) {
+                    var earlyReturn = controller.options.overridePaste(clipboardEvent);
+                    if (earlyReturn)
+                        return;
+                }
                 everyTick.listen(function pastedText() {
                     if (!(textarea instanceof HTMLTextAreaElement))
                         return;
@@ -3125,6 +3259,17 @@ var __assign = (this && this.__assign) || function () {
             }
             function onInput(e) {
                 everyTick.trigger(e);
+            }
+            function updateClipboardData(e) {
+                if (e === null || e === void 0 ? void 0 : e.clipboardData) {
+                    var selection = controller.exportLatexSelection().selection;
+                    if (selection.startIndex !== selection.endIndex) {
+                        var text = selection.latex.slice(selection.startIndex, selection.endIndex);
+                        e.clipboardData.setData('text/plain', text);
+                        e.clipboardData.setData('application/x-latex', text);
+                        e.preventDefault();
+                    }
+                }
             }
             if (controller.KIND_OF_MQ === 'StaticMath') {
                 controller.addTextareaEventListeners({
@@ -3162,15 +3307,28 @@ var __assign = (this && this.__assign) || function () {
                     keypress: onKeypress,
                     keyup: onKeyup,
                     focusout: onBlur,
-                    cut: function () {
+                    cut: function (evt) {
+                        var _c;
+                        var clipboardEvent = evt instanceof ClipboardEvent ? evt : undefined;
+                        if (clipboardEvent && ((_c = controller.options) === null || _c === void 0 ? void 0 : _c.overrideCut)) {
+                            var earlyReturn = controller.options.overrideCut(clipboardEvent);
+                            if (earlyReturn)
+                                return;
+                        }
+                        updateClipboardData(clipboardEvent);
                         everyTick.listenOnce(function () {
                             controller.cut();
                         });
                     },
-                    copy: function () {
-                        everyTick.listenOnce(function () {
-                            controller.copy();
-                        });
+                    copy: function (evt) {
+                        var _c;
+                        var clipboardEvent = evt instanceof ClipboardEvent ? evt : undefined;
+                        if (clipboardEvent && ((_c = controller.options) === null || _c === void 0 ? void 0 : _c.overrideCopy)) {
+                            var earlyReturn = controller.options.overrideCopy(clipboardEvent);
+                            if (earlyReturn)
+                                return;
+                        }
+                        updateClipboardData(clipboardEvent);
                     },
                     paste: onPaste,
                     input: onInput
@@ -3210,7 +3368,7 @@ var __assign = (this && this.__assign) || function () {
             // blurred === undefined means we are not focused.
             if (controller.blurred !== false)
                 return;
-            controller.disableGroupingForSeconds(1);
+            controller.hideGroupingForEdit();
         }
     });
     var Controller_focusBlur = /** @class */ (function (_super) {
@@ -3239,7 +3397,10 @@ var __assign = (this && this.__assign) || function () {
                     clearTimeout(_this_1.textareaSelectionTimeout);
                     _this_1.textareaSelectionTimeout = 0;
                 }
-                _this_1.disableGroupingForSeconds(0);
+                if (_this_1.options.enableDigitGrouping) {
+                    clearTimeout(_this_1.__showGroupingTimeout);
+                    _this_1.root.domFrag().addClass('mq-show-grouping');
+                }
                 _this_1.blurred = true;
                 _this_1.blurTimeout = setTimeout(function () {
                     // wait for blur on window; if
@@ -3273,18 +3434,13 @@ var __assign = (this && this.__assign) || function () {
             };
             return _this_1;
         }
-        Controller_focusBlur.prototype.disableGroupingForSeconds = function (seconds) {
+        Controller_focusBlur.prototype.hideGroupingForEdit = function () {
             var _this_1 = this;
-            clearTimeout(this.__disableGroupingTimeout);
-            if (seconds === 0) {
-                this.root.domFrag().removeClass('mq-suppress-grouping');
-            }
-            else {
-                this.root.domFrag().addClass('mq-suppress-grouping');
-                this.__disableGroupingTimeout = setTimeout(function () {
-                    _this_1.root.domFrag().removeClass('mq-suppress-grouping');
-                }, seconds * 1000);
-            }
+            clearTimeout(this.__showGroupingTimeout);
+            this.root.domFrag().removeClass('mq-show-grouping');
+            this.__showGroupingTimeout = setTimeout(function () {
+                _this_1.root.domFrag().addClass('mq-show-grouping');
+            }, 1000);
         };
         Controller_focusBlur.prototype.blur = function () {
             this.blurWithoutResettingCursor();
@@ -3306,6 +3462,9 @@ var __assign = (this && this.__assign) || function () {
             });
             ctrlr.blurred = true;
             cursor.hide().parent.blur(cursor);
+            if (ctrlr.options.enableDigitGrouping) {
+                ctrlr.root.domFrag().addClass('mq-show-grouping');
+            }
         };
         Controller_focusBlur.prototype.addStaticFocusBlurListeners = function () {
             this.addTextareaEventListeners({
@@ -4002,14 +4161,89 @@ var __assign = (this && this.__assign) || function () {
             cursor.parent.writeLatex(cursor, latex);
             return this;
         };
-        Controller_latex.prototype.exportLatexSelection = function () {
+        Controller_latex.prototype.prepareCursorForRestoration = function () {
+            this.cursor.clearSelection().endSelection();
+            return this.notify('move').cursor;
+        };
+        Controller_latex.prototype.restoreLatexSelection = function (newSelection) {
+            var _this_1 = this;
+            var oldSelectionInfo = this.exportLatexSelection();
+            var oldSelection = oldSelectionInfo.selection;
+            var oldLatex = oldSelection.latex;
+            var newLatex = newSelection.latex;
+            // latexs must match for the startIndex and endIndex to match up
+            if (newLatex !== oldLatex)
+                return;
+            // nothing has changed, so there's nothing to do.
+            if (newSelection.startIndex === oldSelection.startIndex &&
+                newSelection.endIndex === oldSelection.endIndex)
+                return;
+            if (newSelection.endIndex === 0) {
+                this.prepareCursorForRestoration().insAtDirEnd(L, this.root);
+            }
+            else if (newSelection.startIndex === newLatex.length) {
+                this.prepareCursorForRestoration().insAtDirEnd(R, this.root);
+            }
+            else {
+                // the data.startIndex and data.endIndex are values that are relative to the
+                // cleaned latex. The problem is that when we traverse this tree looking for
+                // the nodes in those positions we will be working on raw uncleaned latex. We need
+                // to map our cleaned indices back to uncleaned indices. Then we can take another
+                // pass through the tree looking for the nodes at the startIndex and endIndex
+                var mappedIndices = mapFromCleanedToUncleanedIndices(oldLatex, oldSelectionInfo.ctx.uncleanedLatex, newSelection);
+                var restoreInfo_1 = this.exportLatexSelection(mappedIndices).ctx.restoreInfo;
+                if (newSelection.startIndex === newSelection.endIndex) {
+                    if (restoreInfo_1 === null || restoreInfo_1 === void 0 ? void 0 : restoreInfo_1.cursorL) {
+                        this.prepareCursorForRestoration().insRightOf(restoreInfo_1.cursorL);
+                    }
+                    else if (restoreInfo_1 === null || restoreInfo_1 === void 0 ? void 0 : restoreInfo_1.cursorParent) {
+                        this.prepareCursorForRestoration().insAtLeftEnd(restoreInfo_1.cursorParent);
+                    }
+                }
+                else {
+                    if ((restoreInfo_1 === null || restoreInfo_1 === void 0 ? void 0 : restoreInfo_1.selectionL) && restoreInfo_1.selectionR) {
+                        // TODO - should we validate this selection by verifying you can get from selectionR
+                        // to selectionL by traversing leftward? That would be a quick and easy sanity check
+                        // to run ahead of time to prevent messing up selection if an invalid selection is
+                        // passed in. If an invalid selection is passed in we shouldn't loop infinitely but
+                        // we could end up in a weird state.
+                        // copied this from the selectAll routine. It does appear selecting from the
+                        // right to the left is critical to this working.
+                        this.prepareCursorForRestoration().insRightOf(restoreInfo_1.selectionR);
+                        var root_1 = this.cursor.controller.root;
+                        this.withIncrementalSelection(function (selectDir) {
+                            do {
+                                selectDir(L);
+                                // if something goes wrong avoid an infinite loop. We should eventually
+                                // reach the leftmost side.
+                                if (!_this_1.cursor[L] && _this_1.cursor.parent === root_1) {
+                                    break;
+                                }
+                            } while (_this_1.cursor[R] !== restoreInfo_1.selectionL);
+                        });
+                        // TODO - should we validate that we ended up with exactly the correct selectionL
+                        // and selectionR? It might be a little late to restore the previous selection. The
+                        // case I'm thinking of is maybe your startIndex and endIndex are constructed in a way
+                        // that we end up expand the selection in both directions. Hopefully we'd be able to
+                        // guard against that in a precheck though.
+                    }
+                }
+            }
+        };
+        Controller_latex.prototype.exportLatexSelection = function (restoreInfo) {
             var ctx = {
-                latex: '',
-                startIndex: -1,
-                endIndex: -1
+                uncleanedLatex: '',
+                uncleanedStartIndex: -1,
+                uncleanedEndIndex: -1
             };
+            if (restoreInfo) {
+                ctx.restoreInfo = {
+                    uncleanedStartIndex: restoreInfo.uncleanStartIndex,
+                    uncleanedEndIndex: restoreInfo.uncleanEndIndex
+                };
+            }
             var selection = this.cursor.selection;
-            if (selection) {
+            if (selection && this.cursor.anticursor) {
                 ctx.startSelectionBefore = selection.getEnd(L);
                 ctx.endSelectionAfter = selection.getEnd(R);
             }
@@ -4031,29 +4265,77 @@ var __assign = (this && this.__assign) || function () {
             }
             this.root.latexRecursive(ctx);
             // need to clean the latex
-            var originalLatex = ctx.latex;
-            var cleanLatex = this.cleanLatex(originalLatex);
-            var startIndex = ctx.startIndex;
-            var endIndex = ctx.endIndex;
-            // assumes that the cleaning process will only remove characters. We
-            // run through the originalLatex and cleanLatex to find differences.
-            // when we find differences we see how many characters are dropped until
-            // we sync back up. While detecting missing characters we decrement the
-            // startIndex and endIndex if appropriate.
-            var j = 0;
-            for (var i = 0; i < ctx.endIndex; i++) {
-                if (originalLatex[i] !== cleanLatex[j]) {
-                    if (i < ctx.startIndex) {
-                        startIndex -= 1;
+            var uncleanedLatex = ctx.uncleanedLatex;
+            var cleanLatex = this.cleanLatex(uncleanedLatex);
+            var _c = mapFromUncleanedToCleanedIndices(uncleanedLatex, cleanLatex, ctx), startIndex = _c.startIndex, endIndex = _c.endIndex;
+            return {
+                selection: {
+                    latex: cleanLatex,
+                    startIndex: startIndex,
+                    endIndex: endIndex
+                },
+                ctx: ctx
+            };
+        };
+        Controller_latex.prototype.domNodeToMqNode = function (dom) {
+            // we can click on an element that is deeply nested past the point
+            // that mathquill knows about. We need to traverse up to the first
+            // node that mathquill is aware of
+            while (dom) {
+                // try to find the MQ Node associated with the DOM Element
+                var node = NodeBase.getNodeOfElement(dom);
+                if (node) {
+                    var root = findControllerRoot(node);
+                    if (root && root !== this.root) {
+                        // Special case: if we found a node that belongs to a different root than ours, that means we're in a separate,
+                        // embedded MathQuill instance. In that case, skip to that root's parent and continue.
+                        dom = root.controller.container;
                     }
-                    endIndex -= 1;
-                    // do not increment j. We wan to keep looking at this same
-                    // cleanLatex character until we find it in the originalLatex
+                    else {
+                        return node;
+                    }
+                }
+                // must be too deep, traverse up to the parent DOM Element
+                dom = dom.parentElement;
+            }
+            return undefined;
+        };
+        Controller_latex.prototype.domNodeToSpan = function (dom) {
+            var ctx = {
+                uncleanedLatex: '',
+                uncleanedStartIndex: -1,
+                uncleanedEndIndex: -1
+            };
+            var mqNode = this.domNodeToMqNode(dom);
+            if (!mqNode)
+                return undefined;
+            if (mqNode instanceof MathBlock) {
+                // mqNode is a group; give the span of the children.
+                ctx.startSelectionBefore = mqNode;
+                ctx.endSelectionAfter = mqNode;
+            }
+            else {
+                // mqNode is a child of a group; give the span containing it.
+                var nodeL = mqNode[L];
+                if (nodeL) {
+                    ctx.startSelectionAfter = nodeL;
                 }
                 else {
-                    j += 1; //move to next cleanLatex character
+                    ctx.startSelectionBefore = mqNode.parent;
+                }
+                var nodeR = mqNode[R];
+                if (nodeR) {
+                    ctx.endSelectionBefore = nodeR;
+                }
+                else {
+                    ctx.endSelectionAfter = mqNode.parent;
                 }
             }
+            this.root.latexRecursive(ctx);
+            // need to clean the latex
+            var uncleanedLatex = ctx.uncleanedLatex;
+            var cleanLatex = this.cleanLatex(uncleanedLatex);
+            var _c = mapFromUncleanedToCleanedIndices(uncleanedLatex, cleanLatex, ctx), startIndex = _c.startIndex, endIndex = _c.endIndex;
             return {
                 latex: cleanLatex,
                 startIndex: startIndex,
@@ -4148,7 +4430,7 @@ var __assign = (this && this.__assign) || function () {
             if (!oldMinusSign && newMinusSign) {
                 var newMinusNode = new PlusMinus('-');
                 var minusSpan = document.createElement('span');
-                minusSpan.textContent = '-';
+                minusSpan.textContent = '\u2212';
                 newMinusNode.setDOM(minusSpan);
                 var oldCharNodes0L = oldCharNodes[0][L];
                 if (oldCharNodes0L)
@@ -4298,6 +4580,61 @@ var __assign = (this && this.__assign) || function () {
         };
         return Controller_latex;
     }(Controller_keystroke));
+    function mapFromUncleanedToCleanedIndices(uncleanedLatex, cleanedLatex, indices) {
+        var startIndex = indices.uncleanedStartIndex;
+        var endIndex = indices.uncleanedEndIndex;
+        // assumes that the cleaning process will only remove space characters. We
+        // run through the uncleanedLatex and cleanLatex to find differences.
+        // when we find differences we see how many characters are dropped until
+        // we sync back up. While detecting missing characters we decrement the
+        // startIndex and endIndex if appropriate.
+        for (var uncleanIdx = 0, cleanIdx = 0; uncleanIdx < indices.uncleanedEndIndex; uncleanIdx++) {
+            if (uncleanedLatex[uncleanIdx] !== cleanedLatex[cleanIdx]) {
+                if (uncleanIdx < indices.uncleanedStartIndex) {
+                    startIndex -= 1;
+                }
+                endIndex -= 1;
+                // do not increment j. We wan to keep looking at this same
+                // cleanLatex character until we find it in the uncleanedLatex
+            }
+            else {
+                cleanIdx += 1; //move to next cleanLatex character
+            }
+        }
+        return {
+            startIndex: startIndex,
+            endIndex: endIndex
+        };
+    }
+    function mapFromCleanedToUncleanedIndices(cleanedLatex, uncleanedLatex, indices) {
+        var cleanStartIdx = indices.startIndex;
+        var cleanEndIdx = indices.endIndex;
+        var uncleanStartIndex = cleanStartIdx;
+        var uncleanEndIndex = cleanEndIdx;
+        // assumes that the cleaning process will only remove space characters. We
+        // run through the uncleanedLatex moving one character every time. We compare
+        // against the cleanedLatex. If the cleanedLatex matches we consume a cleanedLatex
+        // character. Otherwise we continue pointing to the same cleanedLatex character until
+        // it matches the uncleanedLatex. When we find mismatches we know that we need to increase
+        // the startIndex and endIndex to correspond to the correct uncleaned positions.
+        for (var uncleanIdx = 0, cleanIdx = 0; uncleanIdx < uncleanedLatex.length; uncleanIdx++) {
+            if (uncleanedLatex[uncleanIdx] !== cleanedLatex[cleanIdx]) {
+                if (cleanIdx <= cleanStartIdx) {
+                    uncleanStartIndex += 1;
+                }
+                if (cleanIdx <= cleanEndIdx) {
+                    uncleanEndIndex += 1;
+                }
+            }
+            else {
+                cleanIdx += 1;
+            }
+        }
+        return {
+            uncleanStartIndex: uncleanStartIndex,
+            uncleanEndIndex: uncleanEndIndex
+        };
+    }
     /********************************************************
      * Deals with mouse events for clicking, drag-to-select
      *******************************************************/
@@ -4305,6 +4642,10 @@ var __assign = (this && this.__assign) || function () {
         return false;
     };
     Options.prototype.ignoreNextMousedown = ignoreNextMouseDownNoop;
+    var askIfShouldIgnoreMousemoveNoop = function (_evt, _el) {
+        return false;
+    };
+    Options.prototype.askIfShouldIgnoreMousemove = askIfShouldIgnoreMousemoveNoop;
     // Whenever edits to the tree occur, in-progress selection events
     // must be invalidated and selection changes must not be applied to
     // the edited tree. cancelSelectionOnEdit takes care of this.
@@ -4345,11 +4686,19 @@ var __assign = (this && this.__assign) || function () {
                 }
                 var lastMousemoveTarget = null;
                 function mousemove(e) {
+                    if (rootElement &&
+                        cursor.options.askIfShouldIgnoreMousemove(e, rootElement))
+                        return;
                     lastMousemoveTarget = e.target;
                 }
                 function onDocumentMouseMove(e) {
-                    if (!cursor.anticursor)
+                    if (rootElement &&
+                        cursor.options.askIfShouldIgnoreMousemove(e, rootElement))
+                        return;
+                    if (!cursor.anticursor) {
+                        ctrlr.restoreLatexSelection(originalSelection);
                         cursor.startSelection();
+                    }
                     ctrlr.seek(lastMousemoveTarget, e.clientX, e.clientY).cursor.select();
                     if (cursor.selection)
                         cursor.controller.aria
@@ -4366,6 +4715,7 @@ var __assign = (this && this.__assign) || function () {
                     ownerDocument === null || ownerDocument === void 0 ? void 0 : ownerDocument.removeEventListener('mousemove', onDocumentMouseMove);
                     ownerDocument === null || ownerDocument === void 0 ? void 0 : ownerDocument.removeEventListener('mouseup', onDocumentMouseUp);
                     cancelSelectionOnEdit = undefined;
+                    ctrlr.isMouseSelecting = false;
                 }
                 function updateCursor() {
                     if (ctrlr.editable) {
@@ -4394,7 +4744,9 @@ var __assign = (this && this.__assign) || function () {
                     }
                 };
                 if (ctrlr.blurred) {
-                    textarea.focus();
+                    //for static mathquills, we focus on mousemove
+                    if (_this_1.editable)
+                        textarea.focus();
                     // focus call may bubble to clients, who may then write to
                     // mathquill, triggering cancelSelectionOnEdit. If that happens, we
                     // don't want to stop the cursor blink or bind listeners,
@@ -4403,9 +4755,11 @@ var __assign = (this && this.__assign) || function () {
                         return;
                 }
                 cursor.blink = noop;
+                ctrlr.isMouseSelecting = true;
                 ctrlr
                     .seek(e.target, e.clientX, e.clientY)
                     .cursor.startSelection();
+                var originalSelection = ctrlr.exportLatexSelection().selection;
                 rootElement === null || rootElement === void 0 ? void 0 : rootElement.addEventListener('mousemove', mousemove);
                 ownerDocument === null || ownerDocument === void 0 ? void 0 : ownerDocument.addEventListener('mousemove', onDocumentMouseMove);
                 ownerDocument === null || ownerDocument === void 0 ? void 0 : ownerDocument.addEventListener('mouseup', onDocumentMouseUp);
@@ -4423,18 +4777,7 @@ var __assign = (this && this.__assign) || function () {
         };
         Controller_mouse.prototype.seek = function (targetElm, clientX, _clientY) {
             var cursor = this.notify('select').cursor;
-            var node;
-            // we can click on an element that is deeply nested past the point
-            // that mathquill knows about. We need to traverse up to the first
-            // node that mathquill is aware of
-            while (targetElm) {
-                // try to find the MQ Node associated with the DOM Element
-                node = NodeBase.getNodeOfElement(targetElm);
-                if (node)
-                    break;
-                // must be too deep, traverse up to the parent DOM Element
-                targetElm = targetElm.parentElement;
-            }
+            var node = this.domNodeToMqNode(targetElm);
             // Could not find any nodes, just use the root
             if (!node) {
                 node = this.root;
@@ -4450,6 +4793,15 @@ var __assign = (this && this.__assign) || function () {
         };
         return Controller_mouse;
     }(Controller_latex));
+    function findControllerRoot(node) {
+        while (node) {
+            if (ControllerBase.isControllerRoot(node)) {
+                return node;
+            }
+            node = node.parent;
+        }
+        return undefined;
+    }
     /***********************************************
      * Horizontal panning for editable fields that
      * overflow their width
@@ -4574,14 +4926,13 @@ var __assign = (this && this.__assign) || function () {
      * Manage the MathQuill instance's textarea
      * (as owned by the Controller)
      ********************************************/
-    Options.prototype.substituteTextarea = function (tabbable) {
+    Options.prototype.substituteTextarea = function () {
         return h('textarea', {
             autocapitalize: 'off',
             autocomplete: 'off',
             autocorrect: 'off',
             spellcheck: false,
-            'x-palm-disable-ste-all': true,
-            tabindex: tabbable ? undefined : '-1'
+            'x-palm-disable-ste-all': true
         });
     };
     /* A light-weight function to generate a UUID */
@@ -4605,16 +4956,9 @@ var __assign = (this && this.__assign) || function () {
         }
         Controller.prototype.createTextarea = function () {
             this.textareaSpan = h('span', { class: 'mq-textarea' });
-            var tabbable = this.options.tabbable !== undefined
-                ? this.options.tabbable
-                : this.KIND_OF_MQ !== 'StaticMath';
-            var textarea = this.options.substituteTextarea(tabbable);
+            var textarea = this.options.substituteTextarea();
             if (!textarea.nodeType) {
                 throw 'substituteTextarea() must return a DOM element, got ' + textarea;
-            }
-            if (!this.options.tabbable && this.KIND_OF_MQ === 'StaticMath') {
-                // aria-hide noninteractive textarea element for static math
-                textarea.setAttribute('aria-hidden', 'true');
             }
             this.textarea = domFrag(textarea)
                 .appendTo(this.textareaSpan)
@@ -4631,13 +4975,35 @@ var __assign = (this && this.__assign) || function () {
             if (this.mathspeakId) {
                 textarea === null || textarea === void 0 ? void 0 : textarea.setAttribute('aria-labelledby', this.mathspeakId);
             }
-            if (tabbable && this.mathspeakSpan) {
-                this.mathspeakSpan.setAttribute('aria-hidden', 'true');
-            }
             var ctrlr = this;
             ctrlr.cursor.selectionChanged = function () {
                 ctrlr.selectionChanged();
             };
+            var tabindex = this.options.tabindex !== undefined
+                ? this.options.tabindex
+                : this.KIND_OF_MQ === 'StaticMath'
+                    ? -1
+                    : 0;
+            this.setTabindex(tabindex);
+        };
+        Controller.prototype.setTabindex = function (tabindex) {
+            var _c, _d, _e, _f, _g;
+            if (tabindex === this.previousTabindex || !this.textarea)
+                return;
+            this.previousTabindex = tabindex;
+            (_c = this.textarea) === null || _c === void 0 ? void 0 : _c.setAttribute('tabindex', '' + tabindex);
+            if (tabindex < 0 && this.KIND_OF_MQ === 'StaticMath') {
+                (_d = this.textarea) === null || _d === void 0 ? void 0 : _d.setAttribute('aria-hidden', 'true');
+            }
+            else {
+                (_e = this.textarea) === null || _e === void 0 ? void 0 : _e.removeAttribute('aria-hidden');
+            }
+            if (tabindex >= 0) {
+                (_f = this.mathspeakSpan) === null || _f === void 0 ? void 0 : _f.setAttribute('aria-hidden', 'true');
+            }
+            else {
+                (_g = this.mathspeakSpan) === null || _g === void 0 ? void 0 : _g.removeAttribute('aria-hidden');
+            }
         };
         Controller.prototype.selectionChanged = function () {
             var ctrlr = this;
@@ -4943,9 +5309,7 @@ var __assign = (this && this.__assign) || function () {
             if (replacedFragment) {
                 var cmdEndsL = cmd.getEnd(L);
                 replacedFragment.adopt(cmdEndsL, 0, 0);
-                replacedFragment
-                    .domFrag()
-                    .appendTo(cmdEndsL.domFrag().oneElement());
+                replacedFragment.domFrag().appendTo(cmdEndsL.domFrag().oneElement());
                 cmd.placeCursor(cursor);
                 cmd.prepareInsertionAt(cursor);
             }
@@ -5075,17 +5439,17 @@ var __assign = (this && this.__assign) || function () {
         // methods to export a string representation of the math tree
         MathCommand.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += this.ctrlSeq || '';
+            ctx.uncleanedLatex += this.ctrlSeq || '';
             this.eachChild(function (child) {
-                ctx.latex += '{';
-                var beforeLength = ctx.latex.length;
+                ctx.uncleanedLatex += '{';
+                var beforeLength = ctx.uncleanedLatex.length;
                 child.latexRecursive(ctx);
-                var afterLength = ctx.latex.length;
+                var afterLength = ctx.uncleanedLatex.length;
                 if (beforeLength === afterLength) {
                     // nothing was written so we write a space
-                    ctx.latex += ' ';
+                    ctx.uncleanedLatex += ' ';
                 }
-                ctx.latex += '}';
+                ctx.uncleanedLatex += '}';
             });
             this.checkCursorContextClose(ctx);
         };
@@ -5110,8 +5474,7 @@ var __assign = (this && this.__assign) || function () {
                     ' ' +
                     block.mathspeak() +
                     ' ' +
-                    (cmd.mathspeakTemplate[i] + ' ' ||
-                        'End' + cmd.ctrlSeq + ' '));
+                    (cmd.mathspeakTemplate[i] + ' ' || 'End' + cmd.ctrlSeq + ' '));
             });
         };
         return MathCommand;
@@ -5166,7 +5529,7 @@ var __assign = (this && this.__assign) || function () {
         };
         MQSymbol.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += this.ctrlSeq || '';
+            ctx.uncleanedLatex += this.ctrlSeq || '';
             this.checkCursorContextClose(ctx);
         };
         MQSymbol.prototype.text = function () {
@@ -5198,12 +5561,13 @@ var __assign = (this && this.__assign) || function () {
         function BinaryOperator(ctrlSeq, html, text, mathspeak, treatLikeSymbol) {
             var _this_1 = this;
             if (treatLikeSymbol) {
-                _this_1 = _super.call(this, ctrlSeq, ctrlSeq === '+'
+                _this_1 = _super.call(this, ctrlSeq, 
+                // Studyly fork: <wbr> lets long equations wrap around "+" and "=".
+                // The unary/binary class of "+" is set on the inner span by PlusMinus.
+                ctrlSeq === '+'
                     ? h('span', {}, [
                         h('wbr', {}),
-                        h('span', { class: 'mq-binary-operator' }, [
-                            html || h.text(ctrlSeq || '')
-                        ]),
+                        h('span', {}, [html || h.text(ctrlSeq || '')]),
                         h('wbr', {})
                     ])
                     : h('span', {}, [html || h.text(ctrlSeq || '')]), undefined, mathspeak) || this;
@@ -5266,16 +5630,14 @@ var __assign = (this && this.__assign) || function () {
         MathBlock.prototype.text = function () {
             var endsL = this.getEnd(L);
             var endsR = this.getEnd(R);
-            return endsL === endsR && endsL !== 0
-                ? endsL.text()
-                : this.join('text');
+            return endsL === endsR && endsL !== 0 ? endsL.text() : this.join('text');
         };
         MathBlock.prototype.mathspeak = function () {
             var tempOp = '';
             var autoOps = {};
             if (this.controller)
                 autoOps = this.controller.options.autoOperatorNames;
-            return (this.foldChildren([], function (speechArray, cmd) {
+            var speechArray = this.foldChildren([], function (speechArray, cmd) {
                 if (cmd.isPartOfOperator) {
                     tempOp += cmd.mathspeak();
                 }
@@ -5301,7 +5663,17 @@ var __assign = (this && this.__assign) || function () {
                     speechArray.push(mathspeakText);
                 }
                 return speechArray;
-            })
+            });
+            if (tempOp !== '') {
+                if (autoOps._maxLength > 0) {
+                    var x = autoOps[tempOp.toLowerCase()];
+                    if (typeof x === 'string')
+                        tempOp = x;
+                }
+                speechArray.push(tempOp + ' ');
+                tempOp = '';
+            }
+            return (speechArray
                 .join('')
                 .replace(/ +(?= )/g, '')
                 // For Apple devices in particular, split out digits after a decimal point so they aren't read aloud as whole words.
@@ -5334,9 +5706,7 @@ var __assign = (this && this.__assign) || function () {
             if (!updownInto && this[dir]) {
                 var otherDir = -dir;
                 cursor.insAtDirEnd(otherDir, this[dir]);
-                cursor.controller.aria
-                    .queueDirEndOf(otherDir)
-                    .queue(cursor.parent, true);
+                cursor.controller.aria.queueDirEndOf(otherDir).queue(cursor.parent, true);
             }
             else {
                 cursor.insDirOf(dir, this.parent);
@@ -5372,19 +5742,13 @@ var __assign = (this && this.__assign) || function () {
                 return new Letter(ch);
             else if (/^\d$/.test(ch))
                 return new Digit(ch);
-            else if (options &&
-                options.typingSlashWritesDivisionSymbol &&
-                ch === '/')
+            else if (options && options.typingSlashWritesDivisionSymbol && ch === '/')
                 return LatexCmds['\u00f7'](ch);
-            else if (options &&
-                options.typingAsteriskWritesTimesSymbol &&
-                ch === '*')
+            else if (options && options.typingAsteriskWritesTimesSymbol && ch === '*')
                 return LatexCmds['\u00d7'](ch);
             else if (options && options.typingPercentWritesPercentOf && ch === '%')
                 return LatexCmds.percentof(ch);
-            else if ((cons =
-                CharCmds[ch] ||
-                    LatexCmds[ch])) {
+            else if ((cons = CharCmds[ch] || LatexCmds[ch])) {
                 if (cons.constructor) {
                     return new cons(ch);
                 }
@@ -5473,6 +5837,9 @@ var __assign = (this && this.__assign) || function () {
                     this.config(opts);
                     // `mathquillify` calls `createTextarea`
                     _super.prototype.mathquillify.call(this, 'mq-math-mode');
+                    if (this.__options.enableDigitGrouping) {
+                        this.__controller.root.domFrag().addClass('mq-show-grouping');
+                    }
                     this.__controller.setupStaticField();
                     if (this.__options.mouseEvents) {
                         this.__controller.addMouseEventListener();
@@ -5639,11 +6006,11 @@ var __assign = (this && this.__assign) || function () {
             this.checkCursorContextOpen(ctx);
             var contents = this.textContents();
             if (contents.length > 0) {
-                ctx.latex += this.ctrlSeq + '{';
-                ctx.latex += contents
+                ctx.uncleanedLatex += this.ctrlSeq + '{';
+                ctx.uncleanedLatex += contents
                     .replace(/\\/g, '\\backslash ')
                     .replace(/[{}]/g, '\\$&');
-                ctx.latex += '}';
+                ctx.uncleanedLatex += '}';
             }
             this.checkCursorContextClose(ctx);
         };
@@ -5905,7 +6272,7 @@ var __assign = (this && this.__assign) || function () {
         };
         TextPiece.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += this.textStr;
+            ctx.uncleanedLatex += this.textStr;
             this.checkCursorContextClose(ctx);
         };
         TextPiece.prototype.deleteTowards = function (dir, cursor) {
@@ -6045,9 +6412,9 @@ var __assign = (this && this.__assign) || function () {
         };
         RootMathCommand.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += '$';
+            ctx.uncleanedLatex += '$';
             this.getEnd(L).latexRecursive(ctx);
-            ctx.latex += '$';
+            ctx.uncleanedLatex += '$';
             this.checkCursorContextClose(ctx);
         };
         return RootMathCommand;
@@ -6638,8 +7005,7 @@ var __assign = (this && this.__assign) || function () {
                     spacesFound += 1;
                     dotStreak = 0;
                 }
-                else if (node.ctrlSeq === DOT &&
-                    node instanceof DigitGroupingChar) {
+                else if (node.ctrlSeq === DOT && node instanceof DigitGroupingChar) {
                     right = node;
                     dots.push(node);
                     if (opts.tripleDotsAreEllipsis) {
@@ -6789,7 +7155,7 @@ var __assign = (this && this.__assign) || function () {
                     (cursorL instanceof SupSub &&
                         cursorLL instanceof Variable &&
                         cursorLL.isItalic !== false))) {
-                new SubscriptCommand().createLeftOf(cursor);
+                new SupSub('sub').createLeftOf(cursor);
                 _super.prototype.createLeftOf.call(this, cursor);
                 cursor.insRightOf(cursor.parent.parent);
             }
@@ -6849,9 +7215,7 @@ var __assign = (this && this.__assign) || function () {
             var text = this.ctrlSeq || '';
             if (this.isPartOfOperator ||
                 text.length > 1 ||
-                (this.parent &&
-                    this.parent.parent &&
-                    this.parent.parent.isTextBlock())) {
+                (this.parent && this.parent.parent && this.parent.parent.isTextBlock())) {
                 return _super.prototype.mathspeak.call(this);
             }
             else {
@@ -7119,7 +7483,9 @@ var __assign = (this && this.__assign) || function () {
                                 respace();
                             }
                             else {
-                                last.domFrag().toggleClass('mq-last', !(last[R] instanceof Bracket));
+                                last
+                                    .domFrag()
+                                    .toggleClass('mq-last', !(last[R] instanceof Bracket));
                             }
                         }
                         i += len - 1;
@@ -7341,14 +7707,29 @@ var __assign = (this && this.__assign) || function () {
     LatexCmds['.'] = function () {
         return new DigitGroupingChar('.', h('span', { class: 'mq-digit' }, [h.text('.')]), '.');
     };
-    LatexCmds["'"] = LatexCmds.prime = bindVanillaSymbol("'", '&prime;', 'prime');
+    LatexCmds['\u2018'] =
+        LatexCmds['\u2019'] =
+            LatexCmds['\u02BC'] =
+                LatexCmds["'"] =
+                    LatexCmds.prime =
+                        bindVanillaSymbol("'", '&prime;', 'prime');
     LatexCmds['\u2033'] = LatexCmds.dprime = bindVanillaSymbol('\u2033', '&Prime;', 'double prime');
     LatexCmds.backslash = bindVanillaSymbol('\\backslash ', '\\', 'backslash');
     if (!CharCmds['\\'])
         CharCmds['\\'] = LatexCmds.backslash;
     LatexCmds.$ = bindVanillaSymbol('\\$', '$', 'dollar');
+    LatexCmds['?'] = bindVanillaSymbol('?', '?', 'question mark');
     LatexCmds['\u25a1'] = LatexCmds.square = bindVanillaSymbol('\\square ', '\u25A1', 'square');
     LatexCmds.mid = bindVanillaSymbol('\\mid ', '\u2223', 'mid');
+    // support for custom css
+    var SymbolWithCustomClass = /** @class */ (function (_super) {
+        __extends(SymbolWithCustomClass, _super);
+        function SymbolWithCustomClass(ch, customClass) {
+            return _super.call(this, ch, h('span', { class: customClass }, [h.text(ch)])) || this;
+        }
+        return SymbolWithCustomClass;
+    }(MQSymbol));
+    LatexCmds[','] = function () { return new SymbolWithCustomClass(',', 'mq-comma'); };
     // does not use Symbola font
     var NonSymbolaSymbol = /** @class */ (function (_super) {
         __extends(NonSymbolaSymbol, _super);
@@ -7468,9 +7849,7 @@ var __assign = (this && this.__assign) || function () {
                 LatexCmds.upsih = //W3C/Unicode "upsilon with hook"
                     LatexCmds.Upsih = //'cos it makes sense to me
                         function () {
-                            return new MQSymbol('\\Upsilon ', h('var', { style: 'font-family: serif' }, [
-                                h.entityText('&upsih;')
-                            ]), 'capital upsilon');
+                            return new MQSymbol('\\Upsilon ', h('var', { style: 'font-family: serif' }, [h.entityText('&upsih;')]), 'capital upsilon');
                         }; //Symbola's 'upsilon with a hook' is a capital Y without hooks :(
     //other symbols with the same LaTeX command and HTML character entity reference
     function bindUppercaseGreek(latex) {
@@ -7651,10 +8030,14 @@ var __assign = (this && this.__assign) || function () {
         class_7.prototype.sharedSiblingMethod = function (_opts, dir) {
             if (dir === R)
                 return; // ignore if sibling only changed on the right
-            this.domFrag().oneElement().className =
-                plusMinusIsBinaryOperator(this) && this.ctrlSeq !== '+'
-                    ? 'mq-binary-operator'
-                    : '';
+            // Studyly fork: "+" is wrapped as <span><wbr><span>+</span><wbr></span>,
+            // so the operator class belongs on the inner span.
+            var operatorElement = this.ctrlSeq === '+'
+                ? this.domFrag().oneElement().children[1]
+                : this.domFrag().oneElement();
+            operatorElement.className = plusMinusIsBinaryOperator(this)
+                ? 'mq-binary-operator'
+                : '';
             return this;
         };
         return class_7;
@@ -7686,10 +8069,11 @@ var __assign = (this && this.__assign) || function () {
             LatexCmds.plusmn =
                 LatexCmds.plusminus =
                     function () { return new PlusMinus('\\pm ', h.entityText('&plusmn;'), 'plus-or-minus'); };
-    LatexCmds.mp =
-        LatexCmds.mnplus =
-            LatexCmds.minusplus =
-                function () { return new PlusMinus('\\mp ', h.entityText('&#8723;'), 'minus-or-plus'); };
+    LatexCmds['\u2213'] =
+        LatexCmds.mp =
+            LatexCmds.mnplus =
+                LatexCmds.minusplus =
+                    function () { return new PlusMinus('\\mp ', h.entityText('&#8723;'), 'minus-or-plus'); };
     CharCmds['*'] =
         LatexCmds.sdot =
             LatexCmds.cdot =
@@ -7838,7 +8222,7 @@ var __assign = (this && this.__assign) || function () {
         LatexCmds.div =
             LatexCmds.divide =
                 LatexCmds.divides =
-                    bindBinaryOperator('\\div ', '&divide;', '[/]', 'over');
+                    bindBinaryOperator('\\div ', '&divide;', '[/]', 'divided by');
     var Sim = /** @class */ (function (_super) {
         __extends(Sim, _super);
         function Sim() {
@@ -8143,9 +8527,9 @@ var __assign = (this && this.__assign) || function () {
         class_9.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
             var blocks0 = this.blocks[0];
-            ctx.latex += '\\textcolor{' + this.color + '}{';
+            ctx.uncleanedLatex += '\\textcolor{' + this.color + '}{';
             blocks0.latexRecursive(ctx);
-            ctx.latex += '}';
+            ctx.uncleanedLatex += '}';
             this.checkCursorContextClose(ctx);
         };
         class_9.prototype.parser = function () {
@@ -8199,9 +8583,9 @@ var __assign = (this && this.__assign) || function () {
         class_10.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
             var blocks0 = this.blocks[0];
-            ctx.latex += '\\class{' + this.cls + '}{';
+            ctx.uncleanedLatex += '\\class{' + this.cls + '}{';
             blocks0.latexRecursive(ctx);
-            ctx.latex += '}';
+            ctx.uncleanedLatex += '}';
             this.checkCursorContextClose(ctx);
         };
         class_10.prototype.isStyleBlock = function () {
@@ -8226,11 +8610,43 @@ var __assign = (this && this.__assign) || function () {
         return chars;
     }
     Options.prototype.charsThatBreakOutOfSupSub = '';
+    /**
+     * A SupSub node is a superscript, subscript, or both. It is possible to edit a SupSub node
+     * from being a superscript to a subscript without deleting the node by adding a subscript
+     * then deleting the superscript.
+     */
     var SupSub = /** @class */ (function (_super) {
         __extends(SupSub, _super);
-        function SupSub() {
-            var _this_1 = _super !== null && _super.apply(this, arguments) || this;
-            _this_1.ctrlSeq = '_{...}^{...}';
+        function SupSub(supsub) {
+            var _this_1 = this;
+            var ctrlSeq = '_{...}^{...}';
+            var domView;
+            // Note this.domView doesn't change if the SupSub is edited to something that has both
+            // superscript and subscript. This is correct, since domView is only used for the initial
+            // creation of the HTML node, not for any updates.
+            if (supsub === 'sub') {
+                domView = new DOMView(1, function (blocks) {
+                    return h('span', { class: 'mq-supsub mq-non-leaf' }, [
+                        h.block('span', { class: 'mq-sub' }, blocks[0]),
+                        h('span', { style: 'display:inline-block;width:0' }, [
+                            h.text(U_ZERO_WIDTH_SPACE)
+                        ])
+                    ]);
+                });
+            }
+            else {
+                domView = new DOMView(1, function (blocks) {
+                    return h('span', { class: 'mq-supsub mq-non-leaf mq-sup-only' }, [
+                        h.block('span', { class: 'mq-sup' }, blocks[0])
+                    ]);
+                });
+            }
+            _this_1 = _super.call(this, ctrlSeq, domView) || this;
+            // Note the ariaLabel doesn't change if the SupSub is edited between subscript and superscript.
+            // That may be a bug, though I don't know where the ariaLabel is actually used; the mathspeak
+            // method doesn't reference it.
+            _this_1.ariaLabel = supsub === 'sub' ? 'subscript' : 'superscript';
+            _this_1.supsub = supsub;
             return _this_1;
         }
         SupSub.prototype.setEnds = function (ends) {
@@ -8309,6 +8725,14 @@ var __assign = (this && this.__assign) || function () {
             }
         };
         SupSub.prototype.finalizeTree = function () {
+            if (this.supsub === 'sub') {
+                this.downInto = this.sub = this.getEnd(L);
+                this.sub.upOutOf = insLeftOfMeUnlessAtEnd;
+            }
+            else if (this.supsub === 'sup') {
+                this.upInto = this.sup = this.getEnd(R);
+                this.sup.downOutOf = insLeftOfMeUnlessAtEnd;
+            }
             var endsL = this.getEnd(L);
             endsL.write = function (cursor, ch) {
                 if (cursor.options.autoSubscriptNumerals &&
@@ -8365,28 +8789,64 @@ var __assign = (this && this.__assign) || function () {
         SupSub.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
             if (this.sub) {
-                ctx.latex += '_{';
-                var beforeLength = ctx.latex.length;
+                ctx.uncleanedLatex += '_{';
+                var beforeLength = ctx.uncleanedLatex.length;
                 this.sub.latexRecursive(ctx);
-                var afterLength = ctx.latex.length;
+                var afterLength = ctx.uncleanedLatex.length;
                 if (beforeLength === afterLength) {
                     // nothing was written. so we write a space
-                    ctx.latex += ' ';
+                    ctx.uncleanedLatex += ' ';
                 }
-                ctx.latex += '}';
+                ctx.uncleanedLatex += '}';
             }
             if (this.sup) {
-                ctx.latex += '^{';
-                var beforeLength = ctx.latex.length;
+                ctx.uncleanedLatex += '^{';
+                var beforeLength = ctx.uncleanedLatex.length;
                 this.sup.latexRecursive(ctx);
-                var afterLength = ctx.latex.length;
+                var afterLength = ctx.uncleanedLatex.length;
                 if (beforeLength === afterLength) {
                     // nothing was written. so we write a space
-                    ctx.latex += ' ';
+                    ctx.uncleanedLatex += ' ';
                 }
-                ctx.latex += '}';
+                ctx.uncleanedLatex += '}';
             }
             this.checkCursorContextClose(ctx);
+        };
+        SupSub.prototype.mathspeak = function (opts) {
+            // Simplify basic exponent speech for common whole numbers.
+            if (this.sup !== undefined) {
+                // Calculate this item's inner text to determine whether to shorten the returned speech.
+                // Do not calculate its inner mathspeak now until we know that the speech is to be truncated.
+                // Since the mathspeak computation is recursive, we want to call it only once in this function to avoid performance bottlenecks.
+                var innerText = getCtrlSeqsFromBlock(this.sup);
+                // If the superscript is a whole number, shorten the speech that is returned.
+                if ((!opts || !opts.ignoreShorthand) && intRgx.test(innerText)) {
+                    var prefix = '';
+                    if (this.sub) {
+                        prefix =
+                            subMathspeakTemplate[0] +
+                                ' ' +
+                                this.sub.mathspeak() +
+                                ' ' +
+                                subMathspeakTemplate[1] +
+                                ' ';
+                    }
+                    return prefix + wholeNumberPower(this.sup, innerText);
+                }
+            }
+            this.mathspeakTemplate = this.getMathspeakTemplate();
+            return _super.prototype.mathspeak.call(this);
+        };
+        SupSub.prototype.getMathspeakTemplate = function () {
+            if (this.sub && this.sup) {
+                return supSubMathspeakTemplate;
+            }
+            else if (this.sup) {
+                return supMathspeakTemplate;
+            }
+            else {
+                return subMathspeakTemplate;
+            }
         };
         SupSub.prototype.text = function () {
             function text(prefix, block) {
@@ -8397,6 +8857,10 @@ var __assign = (this && this.__assign) || function () {
             }
             return text('_', this.sub) + text('^', this.sup);
         };
+        // This function is called, for example, when parsing `x_1^2`.
+        // In that case, first a `SupSub("sup")` is created (i.e. a superscript) representing `x^2`,
+        // (with the superscript `2` being added in `finalizeTree`), then the subscript `1` is added
+        // with `addBlock`.
         SupSub.prototype.addBlock = function (block) {
             if (this.supsub === 'sub') {
                 this.sup = this.upInto = this.sub.upOutOf = block;
@@ -8420,33 +8884,39 @@ var __assign = (this && this.__assign) || function () {
                     h.text(U_ZERO_WIDTH_SPACE)
                 ])));
             }
-            // like 'sub sup'.split(' ').forEach(function(supsub) { ... });
-            for (var i = 0; i < 2; i += 1)
-                (function (cmd, supsub, oppositeSupsub, updown) {
-                    var cmdSubSub = cmd[supsub];
-                    cmdSubSub.deleteOutOf = function (dir, cursor) {
-                        cursor.insDirOf(this[dir] ? -dir : dir, this.parent);
-                        if (!this.isEmpty()) {
-                            var end = this.getEnd(dir);
-                            this.children()
-                                .disown()
-                                .withDirAdopt(dir, cursor.parent, cursor[dir], cursor[-dir])
-                                .domFrag()
-                                .insDirOf(-dir, cursor.domFrag());
-                            cursor[-dir] = end;
-                        }
-                        cmd.supsub = oppositeSupsub;
-                        delete cmd[supsub];
-                        delete cmd["".concat(updown, "Into")];
-                        var cmdOppositeSupsub = cmd[oppositeSupsub];
-                        cmdOppositeSupsub["".concat(updown, "OutOf")] = insLeftOfMeUnlessAtEnd;
-                        delete cmdOppositeSupsub.deleteOutOf; // TODO - refactor so this method can be optional
-                        if (supsub === 'sub') {
-                            cmd.domFrag().addClass('mq-sup-only').children().last().remove();
-                        }
-                        this.remove();
-                    };
-                })(this, 'sub sup'.split(' ')[i], 'sup sub'.split(' ')[i], 'down up'.split(' ')[i]);
+            var _loop_4 = function (i) {
+                var cmd = this_4;
+                var supsub = ['sub', 'sup'][i];
+                var oppositeSupsub = ['sup', 'sub'][i];
+                var updown = ['down', 'up'][i];
+                var cmdSubSub = cmd[supsub];
+                cmdSubSub.deleteOutOf = function (dir, cursor) {
+                    cursor.insDirOf(this[dir] ? -dir : dir, this.parent);
+                    if (!this.isEmpty()) {
+                        var end = this.getEnd(dir);
+                        this.children()
+                            .disown()
+                            .withDirAdopt(dir, cursor.parent, cursor[dir], cursor[-dir])
+                            .domFrag()
+                            .insDirOf(-dir, cursor.domFrag());
+                        cursor[-dir] = end;
+                    }
+                    cmd.supsub = oppositeSupsub;
+                    delete cmd[supsub];
+                    delete cmd["".concat(updown, "Into")];
+                    var cmdOppositeSupsub = cmd[oppositeSupsub];
+                    cmdOppositeSupsub["".concat(updown, "OutOf")] = insLeftOfMeUnlessAtEnd;
+                    delete cmdOppositeSupsub.deleteOutOf; // TODO - refactor so this method can be optional
+                    if (supsub === 'sub') {
+                        cmd.domFrag().addClass('mq-sup-only').children().last().remove();
+                    }
+                    this.remove();
+                };
+            };
+            var this_4 = this;
+            for (var i = 0; i < 2; i += 1) {
+                _loop_4(i);
+            }
         };
         return SupSub;
     }(MathCommand));
@@ -8463,99 +8933,50 @@ var __assign = (this && this.__assign) || function () {
         cursor.insRightOf(cmd);
         return undefined;
     }
-    var SubscriptCommand = /** @class */ (function (_super) {
-        __extends(SubscriptCommand, _super);
-        function SubscriptCommand() {
-            var _this_1 = _super !== null && _super.apply(this, arguments) || this;
-            _this_1.supsub = 'sub';
-            _this_1.domView = new DOMView(1, function (blocks) {
-                return h('span', { class: 'mq-supsub mq-non-leaf' }, [
-                    h.block('span', { class: 'mq-sub' }, blocks[0]),
-                    h('span', { style: 'display:inline-block;width:0' }, [
-                        h.text(U_ZERO_WIDTH_SPACE)
-                    ])
-                ]);
-            });
-            _this_1.textTemplate = ['_'];
-            _this_1.mathspeakTemplate = ['Subscript,', ', Baseline'];
-            _this_1.ariaLabel = 'subscript';
-            return _this_1;
+    var subMathspeakTemplate = ['Subscript,', ', Baseline'];
+    var supMathspeakTemplate = ['Superscript,', ', Baseline'];
+    var supSubMathspeakTemplate = [
+        'Subscript,',
+        ', Baseline Superscript,',
+        ', Baseline'
+    ];
+    /** Assumes innerText satisfies the `intRgx` */
+    function wholeNumberPower(sup, innerText) {
+        // Simple cases
+        if (innerText === '0') {
+            return 'to the 0 power';
         }
-        SubscriptCommand.prototype.finalizeTree = function () {
-            this.downInto = this.sub = this.getEnd(L);
-            this.sub.upOutOf = insLeftOfMeUnlessAtEnd;
-            _super.prototype.finalizeTree.call(this);
-        };
-        return SubscriptCommand;
-    }(SupSub));
-    LatexCmds.subscript = LatexCmds._ = SubscriptCommand;
+        else if (innerText === '2') {
+            return 'squared';
+        }
+        else if (innerText === '3') {
+            return 'cubed';
+        }
+        // More complex cases.
+        var suffix = '';
+        // Limit suffix addition to exponents < 1000.
+        if (/^[+-]?\d{1,3}$/.test(innerText)) {
+            if (/(11|12|13|4|5|6|7|8|9|0)$/.test(innerText)) {
+                suffix = 'th';
+            }
+            else if (/1$/.test(innerText)) {
+                suffix = 'st';
+            }
+            else if (/2$/.test(innerText)) {
+                suffix = 'nd';
+            }
+            else if (/3$/.test(innerText)) {
+                suffix = 'rd';
+            }
+        }
+        var innerMathspeak = typeof sup === 'object' ? sup.mathspeak() : innerText;
+        return 'to the ' + innerMathspeak + suffix + ' power';
+    }
+    LatexCmds.subscript = LatexCmds._ = function () { return new SupSub('sub'); };
     LatexCmds.superscript =
         LatexCmds.supscript =
-            LatexCmds['^'] = /** @class */ (function (_super) {
-                __extends(SuperscriptCommand, _super);
-                function SuperscriptCommand() {
-                    var _this_1 = _super !== null && _super.apply(this, arguments) || this;
-                    _this_1.supsub = 'sup';
-                    _this_1.domView = new DOMView(1, function (blocks) {
-                        return h('span', { class: 'mq-supsub mq-non-leaf mq-sup-only' }, [
-                            h.block('span', { class: 'mq-sup' }, blocks[0])
-                        ]);
-                    });
-                    _this_1.textTemplate = ['^(', ')'];
-                    _this_1.ariaLabel = 'superscript';
-                    _this_1.mathspeakTemplate = ['Superscript,', ', Baseline'];
-                    return _this_1;
-                }
-                SuperscriptCommand.prototype.mathspeak = function (opts) {
-                    // Simplify basic exponent speech for common whole numbers.
-                    var child = this.upInto;
-                    if (child !== undefined) {
-                        // Calculate this item's inner text to determine whether to shorten the returned speech.
-                        // Do not calculate its inner mathspeak now until we know that the speech is to be truncated.
-                        // Since the mathspeak computation is recursive, we want to call it only once in this function to avoid performance bottlenecks.
-                        var innerText = getCtrlSeqsFromBlock(child);
-                        // If the superscript is a whole number, shorten the speech that is returned.
-                        if ((!opts || !opts.ignoreShorthand) && intRgx.test(innerText)) {
-                            // Simple cases
-                            if (innerText === '0') {
-                                return 'to the 0 power';
-                            }
-                            else if (innerText === '2') {
-                                return 'squared';
-                            }
-                            else if (innerText === '3') {
-                                return 'cubed';
-                            }
-                            // More complex cases.
-                            var suffix = '';
-                            // Limit suffix addition to exponents < 1000.
-                            if (/^[+-]?\d{1,3}$/.test(innerText)) {
-                                if (/(11|12|13|4|5|6|7|8|9|0)$/.test(innerText)) {
-                                    suffix = 'th';
-                                }
-                                else if (/1$/.test(innerText)) {
-                                    suffix = 'st';
-                                }
-                                else if (/2$/.test(innerText)) {
-                                    suffix = 'nd';
-                                }
-                                else if (/3$/.test(innerText)) {
-                                    suffix = 'rd';
-                                }
-                            }
-                            var innerMathspeak = typeof child === 'object' ? child.mathspeak() : innerText;
-                            return 'to the ' + innerMathspeak + suffix + ' power';
-                        }
-                    }
-                    return _super.prototype.mathspeak.call(this);
-                };
-                SuperscriptCommand.prototype.finalizeTree = function () {
-                    this.upInto = this.sup = this.getEnd(R);
-                    this.sup.downOutOf = insLeftOfMeUnlessAtEnd;
-                    _super.prototype.finalizeTree.call(this);
-                };
-                return SuperscriptCommand;
-            }(SupSub));
+            LatexCmds['^'] =
+                function () { return new SupSub('sup'); };
     var SummationNotation = /** @class */ (function (_super) {
         __extends(SummationNotation, _super);
         function SummationNotation(ch, symbol, ariaLabel) {
@@ -8580,23 +9001,23 @@ var __assign = (this && this.__assign) || function () {
         };
         SummationNotation.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += this.ctrlSeq + '_{';
-            var beforeLength = ctx.latex.length;
+            ctx.uncleanedLatex += this.ctrlSeq + '_{';
+            var beforeLength = ctx.uncleanedLatex.length;
             this.getEnd(L).latexRecursive(ctx);
-            var afterLength = ctx.latex.length;
+            var afterLength = ctx.uncleanedLatex.length;
             if (afterLength === beforeLength) {
                 // nothing was written so we write a space
-                ctx.latex += ' ';
+                ctx.uncleanedLatex += ' ';
             }
-            ctx.latex += '}^{';
-            beforeLength = ctx.latex.length;
+            ctx.uncleanedLatex += '}^{';
+            beforeLength = ctx.uncleanedLatex.length;
             this.getEnd(R).latexRecursive(ctx);
-            afterLength = ctx.latex.length;
+            afterLength = ctx.uncleanedLatex.length;
             if (beforeLength === afterLength) {
                 // nothing was written so we write a space
-                ctx.latex += ' ';
+                ctx.uncleanedLatex += ' ';
             }
-            ctx.latex += '}';
+            ctx.uncleanedLatex += '}';
             this.checkCursorContextClose(ctx);
         };
         SummationNotation.prototype.mathspeak = function () {
@@ -8723,13 +9144,14 @@ var __assign = (this && this.__assign) || function () {
                         }
                     };
                     FracNode.prototype.mathspeak = function (opts) {
+                        var _c;
                         if (opts && opts.createdLeftOf) {
                             var cursor = opts.createdLeftOf;
                             return cursor.parent.mathspeak();
                         }
                         var numText = getCtrlSeqsFromBlock(this.getEnd(L));
                         var denText = getCtrlSeqsFromBlock(this.getEnd(R));
-                        // Shorten mathspeak value for whole number fractions whose denominator is less than 10.
+                        // Shorten mathspeak value for whole number fractions whose denominator has a special spoken form.
                         if ((!opts || !opts.ignoreShorthand) &&
                             intRgx.test(numText) &&
                             intRgx.test(denText)) {
@@ -8742,7 +9164,7 @@ var __assign = (this && this.__assign) || function () {
                                 newDenSpeech = isSingular ? 'third' : 'thirds';
                             }
                             else if (denText === '4') {
-                                newDenSpeech = isSingular ? 'quarter' : 'quarters';
+                                newDenSpeech = isSingular ? 'fourth' : 'fourths';
                             }
                             else if (denText === '5') {
                                 newDenSpeech = isSingular ? 'fifth' : 'fifths';
@@ -8759,25 +9181,37 @@ var __assign = (this && this.__assign) || function () {
                             else if (denText === '9') {
                                 newDenSpeech = isSingular ? 'ninth' : 'ninths';
                             }
+                            else if (denText === '10') {
+                                newDenSpeech = isSingular ? 'tenth' : 'tenths';
+                            }
+                            else if (denText === '11') {
+                                newDenSpeech = isSingular ? 'eleventh' : 'elevenths';
+                            }
+                            else if (denText === '12') {
+                                newDenSpeech = isSingular ? 'twelfth' : 'twelfths';
+                            }
+                            else if (denText === '100') {
+                                newDenSpeech = isSingular ? 'hundredth' : 'hundredths';
+                            }
                             if (newDenSpeech !== '') {
                                 var output = '';
                                 // Handle the case of an integer followed by a simplified fraction such as 1\frac{1}{2}.
                                 // Such combinations should be spoken aloud as "1 and 1 half."
                                 // Start at the left sibling of the fraction and continue leftward until something other than a digit or whitespace is found.
-                                var precededByInteger = false;
-                                for (var sibling = this[L]; sibling && sibling[L] !== undefined; sibling = sibling[L]) {
-                                    // Ignore whitespace
-                                    if (sibling.ctrlSeq === '\\ ') {
-                                        continue;
-                                    }
-                                    else if (intRgx.test(sibling.ctrlSeq || '')) {
-                                        precededByInteger = true;
-                                    }
-                                    else {
-                                        precededByInteger = false;
-                                        break;
+                                var sawDigit = false;
+                                var sibling = void 0;
+                                // Scan until you see something other than a digit or space
+                                for (sibling = this[L]; sibling &&
+                                    sibling.ctrlSeq &&
+                                    (sibling.ctrlSeq === '\\ ' || intRgx.test((_c = sibling.ctrlSeq) !== null && _c !== void 0 ? _c : '')); sibling = sibling[L]) {
+                                    if (intRgx.test(sibling.ctrlSeq)) {
+                                        sawDigit = true;
                                     }
                                 }
+                                var lastNodeSeen = sibling;
+                                // `precededByInteger` is true if everything we saw while scanning is digits and spaces, and
+                                // we saw at least one digit.
+                                var precededByInteger = sawDigit && !(lastNodeSeen && lastNodeSeen.ctrlSeq === '.');
                                 if (precededByInteger) {
                                     output += 'and ';
                                 }
@@ -8897,7 +9331,7 @@ var __assign = (this && this.__assign) || function () {
         };
         Token.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += '\\token{' + this.tokenId + '}';
+            ctx.uncleanedLatex += "".concat(this.ctrlSeq, "{") + this.tokenId + '}';
             this.checkCursorContextClose(ctx);
         };
         Token.prototype.mathspeak = function () {
@@ -8930,6 +9364,23 @@ var __assign = (this && this.__assign) || function () {
         return Token;
     }(MQSymbol));
     LatexCmds.token = Token;
+    /**
+     * Similar to Token, but for displaying the name of a token rather than
+     * its value. Leverages Token class for functionality allows differentiation
+     * for rendering purposes.
+     */
+    var TokenName = /** @class */ (function (_super) {
+        __extends(TokenName, _super);
+        function TokenName() {
+            var _this_1 = _super !== null && _super.apply(this, arguments) || this;
+            _this_1.ctrlSeq = '\\tokenName';
+            _this_1.textTemplate = ['tokenName(', ')'];
+            _this_1.ariaLabel = 'token name';
+            return _this_1;
+        }
+        return TokenName;
+    }(Token));
+    LatexCmds.tokenName = TokenName;
     var SquareRoot = /** @class */ (function (_super) {
         __extends(SquareRoot, _super);
         function SquareRoot() {
@@ -8973,7 +9424,7 @@ var __assign = (this && this.__assign) || function () {
         };
         return SquareRoot;
     }(MathCommand));
-    LatexCmds.sqrt = SquareRoot;
+    LatexCmds.sqrt = CharCmds['\u221a'] = SquareRoot;
     LatexCmds.hat = /** @class */ (function (_super) {
         __extends(Hat, _super);
         function Hat() {
@@ -9010,11 +9461,11 @@ var __assign = (this && this.__assign) || function () {
         }
         NthRoot.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += '\\sqrt[';
+            ctx.uncleanedLatex += '\\sqrt[';
             this.getEnd(L).latexRecursive(ctx);
-            ctx.latex += ']{';
+            ctx.uncleanedLatex += ']{';
             this.getEnd(R).latexRecursive(ctx);
-            ctx.latex += '}';
+            ctx.uncleanedLatex += '}';
             this.checkCursorContextClose(ctx);
         };
         NthRoot.prototype.mathspeak = function () {
@@ -9144,9 +9595,9 @@ var __assign = (this && this.__assign) || function () {
         };
         Bracket.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += '\\left' + this.sides[L].ctrlSeq;
+            ctx.uncleanedLatex += '\\left' + this.sides[L].ctrlSeq;
             this.getEnd(L).latexRecursive(ctx);
-            ctx.latex += '\\right' + this.sides[R].ctrlSeq;
+            ctx.uncleanedLatex += '\\right' + this.sides[R].ctrlSeq;
             this.checkCursorContextClose(ctx);
         };
         Bracket.prototype.mathspeak = function (opts) {
@@ -9535,8 +9986,12 @@ var __assign = (this && this.__assign) || function () {
             var _this_1 = _super !== null && _super.apply(this, arguments) || this;
             _this_1.ctrlSeq = '\\MathQuillMathField';
             _this_1.domView = new DOMView(1, function (blocks) {
+                var spacingBugAppend = hasSpacingBug() ? ' mq-has-spacing-bug' : '';
                 return h('span', { class: 'mq-editable-field' }, [
-                    h.block('span', { class: 'mq-root-block', 'aria-hidden': 'true' }, blocks[0])
+                    h.block('span', {
+                        class: 'mq-root-block' + spacingBugAppend,
+                        'aria-hidden': 'true'
+                    }, blocks[0])
                 ]);
             });
             return _this_1;
@@ -9640,7 +10095,7 @@ var __assign = (this && this.__assign) || function () {
         };
         EmbedNode.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += this.latex();
+            ctx.uncleanedLatex += this.latex();
             this.checkCursorContextClose(ctx);
         };
         EmbedNode.prototype.parser = function () {
@@ -9754,9 +10209,9 @@ var __assign = (this && this.__assign) || function () {
         };
         LatexCommandInput.prototype.latexRecursive = function (ctx) {
             this.checkCursorContextOpen(ctx);
-            ctx.latex += '\\';
+            ctx.uncleanedLatex += '\\';
             this.getEnd(L).latexRecursive(ctx);
-            ctx.latex += ' ';
+            ctx.uncleanedLatex += ' ';
             this.checkCursorContextClose(ctx);
         };
         LatexCommandInput.prototype.renderCommand = function (cursor) {

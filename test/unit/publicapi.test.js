@@ -184,7 +184,7 @@ suite('Public API', function () {
       mq.latex('x+y');
       assert.equal(
         mq.html(),
-        '<var>x</var><span class="mq-binary-operator">+</span><var>y</var>'
+        '<var>x</var><span><wbr><span class="mq-binary-operator">+</span><wbr></span><var>y</var>'
       );
     });
 
@@ -215,6 +215,12 @@ suite('Public API', function () {
       assert.equal(mq.text(), '^( )');
       mq.latex('3^{4}');
       assert.equal(mq.text(), '3^4');
+      mq.latex('x_2');
+      assert.equal(mq.text(), 'x_2');
+      mq.latex('x_2^{4}');
+      assert.equal(mq.text(), 'x_2^4');
+      mq.latex('x_{abc}^{def}');
+      assert.equal(mq.text(), 'x_(a*b*c)^(d*e*f)');
       mq.latex('3x+\\ 4');
       assert.equal(mq.text(), '3*x+ 4');
       mq.latex('x^2');
@@ -251,6 +257,82 @@ suite('Public API', function () {
       mq.setAriaPostLabel('');
       assert.equal(mq.getAriaLabel(), 'Math Input');
       assert.equal(mq.getAriaPostLabel(), '');
+    });
+
+    test('.isUserSelecting()', function () {
+      mq.latex('x+y');
+
+      // Initially should not be selecting
+      assert.equal(mq.isUserSelecting(), false);
+
+      // Simulate mouse down event to start selection
+      var mouseDownEvent = new MouseEvent('mousedown', {
+        clientX: 10,
+        clientY: 10,
+        bubbles: true
+      });
+      mq.el().dispatchEvent(mouseDownEvent);
+
+      // Should be selecting during mouse down
+      assert.equal(mq.isUserSelecting(), true);
+
+      // Simulate mouse up event to end selection
+      var mouseUpEvent = new MouseEvent('mouseup', {
+        clientX: 20,
+        clientY: 10,
+        bubbles: true
+      });
+      document.dispatchEvent(mouseUpEvent);
+
+      // Should not be selecting after mouse up
+      assert.equal(mq.isUserSelecting(), false);
+    });
+
+    test('selection restoration shows blinking cursor', function () {
+      mq.latex('a+b+c');
+      mq.focus();
+
+      assert.ok(
+        mq.el().querySelector('.mq-cursor'),
+        'cursor shows up to start'
+      );
+
+      // Create a selection covering entire content
+      mq.select();
+      var selectionSnapshot = mq.selection();
+
+      assert.ok(
+        !mq.el().querySelector('.mq-cursor'),
+        'cursor should not be in DOM during selection'
+      );
+
+      // Move to a single cursor position (no selection)
+      mq.moveToLeftEnd();
+      var caretSnapshot = mq.selection();
+
+      assert.ok(
+        mq.el().querySelector('.mq-cursor'),
+        'cursor should be in DOM at single position'
+      );
+      assert.equal(
+        caretSnapshot.startIndex,
+        caretSnapshot.endIndex,
+        'should be a caret position'
+      );
+
+      // Restore the full selection
+      mq.selection(selectionSnapshot);
+      assert.ok(
+        !mq.el().querySelector('.mq-cursor'),
+        'cursor should not be in DOM during selection'
+      );
+
+      // Now restore the single caret position - this should show the blinking cursor
+      mq.selection(caretSnapshot);
+      assert.ok(
+        mq.el().querySelector('.mq-cursor'),
+        'cursor should be in DOM and visible after restoring caret position'
+      );
     });
 
     test('.mathspeak()', function () {
@@ -299,6 +381,48 @@ suite('Public API', function () {
       assertMathSpeakEqual(
         mq.mathspeak(),
         'StartAbsoluteValue "x" EndAbsoluteValue plus left parenthesis "y" right pipe'
+      );
+
+      const wholeNumberExponentPairs = [
+        ['x^0', '"x" to the 0 power'],
+        ['x^1', '"x" to the 1st power'],
+        ['x^2', '"x" squared'],
+        ['x^3', '"x" cubed'],
+        ['x^4', '"x" to the 4th power'],
+        ['x^5', '"x" to the 5th power'],
+        ['x^6', '"x" to the 6th power'],
+        ['x^7', '"x" to the 7th power'],
+        ['x^8', '"x" to the 8th power'],
+        ['x^9', '"x" to the 9th power'],
+        ['x^{10}', '"x" to the 10th power'],
+        ['x^{11}', '"x" to the 11th power'],
+        ['x^{12}', '"x" to the 12th power'],
+        ['x^{13}', '"x" to the 13th power'],
+        ['x^{14}', '"x" to the 14th power'],
+        ['x^{15}', '"x" to the 15th power'],
+        ['x^{16}', '"x" to the 16th power'],
+        ['x^{20}', '"x" to the 20th power'],
+        ['x^{21}', '"x" to the 21st power'],
+        ['x^{22}', '"x" to the 22nd power'],
+        ['x^{23}', '"x" to the 23rd power'],
+        ['x^{24}', '"x" to the 24th power']
+      ];
+
+      for (const [latex, mathspeak] of wholeNumberExponentPairs) {
+        mq.latex(latex);
+        assertMathSpeakEqual(mq.mathspeak(), mathspeak);
+      }
+
+      mq.latex('x_1');
+      assertMathSpeakEqual(mq.mathspeak(), '"x" Subscript 1 Baseline');
+
+      mq.latex('x_1^2');
+      assertMathSpeakEqual(mq.mathspeak(), '"x" Subscript 1 Baseline squared');
+
+      mq.latex('x_1^y');
+      assertMathSpeakEqual(
+        mq.mathspeak(),
+        '"x" Subscript 1 Baseline Superscript "y" Baseline'
       );
     });
   });

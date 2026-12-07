@@ -30,6 +30,11 @@ updates:
         update-types:
           - version-update:semver-minor
           - version-update:semver-major
+      # Kept on upstream's prettier version; newer ones reformat upstream code and cause merge conflicts on every sync
+      - dependency-name: prettier
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: /
